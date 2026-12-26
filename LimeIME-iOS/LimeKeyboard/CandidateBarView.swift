@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -145,24 +145,36 @@ final class CandidateBarView: UIView {
         }
     }
 
-    // Stored haptic generator. See KeyboardView for the rationale — the previous
-    // computed-property pattern caused cold-start latency and dropped keystrokes.
+    /// Optional shared haptic trigger supplied by KeyboardViewController so the extension
+    /// keeps a single pre-warmed UIFeedbackGenerator instead of three duplicates.
+    var hapticHandler: (() -> Void)? {
+        didSet {
+            if hapticHandler != nil { hapticGenerator = nil }
+        }
+    }
+
+    // Stored haptic generator fallback (used only when hapticHandler is nil).
     private var hapticGenerator: UIFeedbackGenerator?
     private var lastHapticAt: CFTimeInterval = 0
     private let minHapticInterval: CFTimeInterval = 0.025
 
     private func ensureHapticGenerator() {
+        if hapticHandler != nil { return }
         if hapticGenerator == nil { rebuildHapticGenerator() }
     }
 
     private func rebuildHapticGenerator() {
-        guard feedbackVibration else { hapticGenerator = nil; return }
+        guard feedbackVibration, hapticHandler == nil else { hapticGenerator = nil; return }
         hapticGenerator = KeyboardView.makeHapticGenerator(for: vibrateLevel)
         hapticGenerator?.prepare()
     }
 
     @inline(__always)
     fileprivate func fireHaptic() {
+        if let hapticHandler {
+            hapticHandler()
+            return
+        }
         guard feedbackVibration else { return }
         let now = CACurrentMediaTime()
         guard now - lastHapticAt >= minHapticInterval else { return }
@@ -178,12 +190,25 @@ final class CandidateBarView: UIView {
     }
 
     func prepareHapticGenerator() {
+        guard hapticHandler == nil else { hapticGenerator = nil; return }
         ensureHapticGenerator()
         hapticGenerator?.prepare()
     }
 
+    /// Release transient haptic generator and offscreen candidate buttons when hidden or under memory pressure.
+    func releaseIdleResources() {
+        hapticGenerator = nil
+        if candidates.isEmpty, !candidateButtons.isEmpty {
+            candidateButtons.forEach { $0.removeFromSuperview() }
+            candidateButtons.removeAll(keepingCapacity: false)
+        }
+    }
+
     // MARK: - State
+    private static let initialRenderBatch = 32
+    private static let loadMoreBatch = 32
     private var candidates:  [Mapping] = []
+    private var renderedCandidateLimit: Int = 0
     private static let idleToolsRevealDelay: TimeInterval = 0.12
     private var idleToolsRevealWorkItem: DispatchWorkItem?
     private var idleToolsRevealReady = true
@@ -209,8 +234,8 @@ final class CandidateBarView: UIView {
     var currentSelectedIndex: Int { selectedIndex }
     /// Number of candidates currently displayed.
     var candidateCount: Int { candidates.count }
-    /// Button for each entry in `candidates`, in order. Used by `setSelectedIndex` to re-style
-    /// individual cells without rebuilding the whole stack (preserves scroll offset).
+    /// Button for each materialized entry in `candidates`, in order. Used by `setSelectedIndex`
+    /// to re-style individual cells without rebuilding the whole stack (preserves scroll offset).
     private var candidateButtons: [CandidateButton] = []
 
     /// Tags used to locate the two labels inside a selkey-prefixed button so
@@ -221,22 +246,51 @@ final class CandidateBarView: UIView {
     /// Mirrors Android `font_size` scaler from LIMEPreferenceManager.getFontSize().
     /// Applied to candidate/selkey/composing fonts. Set by KeyboardViewController.
     var fontScale: CGFloat = 1.0 {
-        didSet { guard oldValue != fontScale else { return }; rebuildButtons() }
+        didSet {
+            guard oldValue != fontScale else { return }
+            invalidateCachedFonts()
+            rebuildButtons()
+        }
     }
     /// Mirrors LayoutLoader.hostIsPad (set from traitCollection by the controller)
     /// so compatibility-mode iPhone apps on iPad use phone metrics consistently.
     private var isPad: Bool { LayoutLoader.hostIsPad }
     private var baseCandidateFontSize: CGFloat     { LayoutMetrics.ComposingPopup.candidateFontSize(isPad: isPad) }
     private var baseComposingCodeFontSize: CGFloat { LayoutMetrics.ComposingPopup.composingCodeFontSize(isPad: isPad) }
-    private var candidateFont: UIFont     { UIFont.systemFont(ofSize: baseCandidateFontSize * fontScale, weight: .regular) }
+    private var cachedFontKey: (scale: CGFloat, isPad: Bool)?
+    private var cachedCandidateFont: UIFont?
+    private var cachedComposingCodeFont: UIFont?
+
+    private func invalidateCachedFonts() {
+        cachedFontKey = nil
+        cachedCandidateFont = nil
+        cachedComposingCodeFont = nil
+    }
+
+    private func ensureCachedFonts() {
+        let pad = isPad
+        if let key = cachedFontKey, key.scale == fontScale, key.isPad == pad,
+           cachedCandidateFont != nil, cachedComposingCodeFont != nil {
+            return
+        }
+        cachedFontKey = (fontScale, pad)
+        cachedCandidateFont = UIFont.systemFont(ofSize: baseCandidateFontSize * fontScale, weight: .regular)
+        let composingSize = baseComposingCodeFontSize * fontScale
+        cachedComposingCodeFont = UIFont(name: "PingFangTC-Regular", size: composingSize)
+            ?? UIFont.systemFont(ofSize: composingSize, weight: .regular)
+    }
+
+    private var candidateFont: UIFont {
+        ensureCachedFonts()
+        return cachedCandidateFont!
+    }
     // Per-candidate composing-code label font.
     // Uses PingFang TC for the same reason documented on `composingStripFont`
     // above: Bopomofo tone marks (ˇ ˋ ˊ ˙) would otherwise render as tiny
     // IPA accents under SF / SF Mono.
     private var composingCodeFont: UIFont {
-        let size = baseComposingCodeFontSize * fontScale
-        return UIFont(name: "PingFangTC-Regular", size: size)
-            ?? UIFont.systemFont(ofSize: size, weight: .regular)
+        ensureCachedFonts()
+        return cachedComposingCodeFont!
     }
     private var candidateHPad: CGFloat { LayoutMetrics.CandidateBar.candidateHPad(isPad: isPad) }
     private let dividerWidth:  CGFloat = LayoutMetrics.CandidateBar.dividerWidth
@@ -412,6 +466,7 @@ final class CandidateBarView: UIView {
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.delaysContentTouches = false
         scrollView.canCancelContentTouches = true
+        scrollView.delegate = self
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
 
@@ -612,6 +667,7 @@ final class CandidateBarView: UIView {
         let hadCandidates = !candidates.isEmpty
         candidates = mappings
         self.selectedIndex = (selectedIndex >= 0 && selectedIndex < mappings.count) ? selectedIndex : -1
+        renderedCandidateLimit = min(mappings.count, max(Self.initialRenderBatch, self.selectedIndex + 8))
         updateIdleToolsRevealState(hadCandidates: hadCandidates)
         rebuildButtons()
         // A fresh candidate list starts at offset 0. Avoid forcing layout when
@@ -629,11 +685,14 @@ final class CandidateBarView: UIView {
     /// adds the net-new tail. If `mappings` is not a superset of the current list
     /// (e.g. the composing code changed) it falls back to a full `setCandidates`.
     func appendCandidates(_ mappings: [Mapping], selectedIndex: Int = -1) {
-        // Preserve scroll position across the stage-2 upgrade.
-        // setCandidates may reset a nonzero offset for a fresh list; restore the
-        // clamped prior offset immediately after the candidate list is replaced.
+        // Preserve scroll position and materialized count across the stage-2 upgrade.
         let preservedX = scrollView.contentOffset.x
+        let preservedLimit = renderedCandidateLimit
         setCandidates(mappings, selectedIndex: selectedIndex)
+        if preservedLimit > renderedCandidateLimit {
+            materializeMoreCandidates(upTo: min(candidates.count, preservedLimit))
+            scrollView.layoutIfNeeded()
+        }
         guard preservedX > 0 else { return }
         let maxX = max(0, scrollView.contentSize.width - scrollView.bounds.width)
         guard maxX > 0 else { return }
@@ -645,6 +704,10 @@ final class CandidateBarView: UIView {
     func setSelectedIndex(_ index: Int) {
         let clamped = (index >= 0 && index < candidates.count) ? index : -1
         guard clamped != selectedIndex else { return }
+        if clamped >= candidateButtons.count {
+            materializeMoreCandidates(upTo: min(candidates.count, clamped + Self.loadMoreBatch))
+            scrollView.layoutIfNeeded()
+        }
         let old = selectedIndex
         selectedIndex = clamped
         if old >= 0 && old < candidateButtons.count {
@@ -695,6 +758,11 @@ final class CandidateBarView: UIView {
     /// that would fall at/beyond the left edge of the new viewport.
     private func scrollNextPage() {
         let w = scrollView.bounds.width
+        if renderedCandidateLimit < candidates.count,
+           pagingStartOffsetX + w * 2 >= scrollView.contentSize.width {
+            materializeMoreCandidates(upTo: min(candidates.count, renderedCandidateLimit + Self.loadMoreBatch))
+            scrollView.layoutIfNeeded()
+        }
         let maxX = max(0, scrollView.contentSize.width - w)
         let target = min(pagingStartOffsetX + w, maxX)
         scrollView.setContentOffset(CGPoint(x: alignedOffset(for: target, preferLeft: true), y: 0), animated: true)
@@ -725,7 +793,10 @@ final class CandidateBarView: UIView {
     // MARK: - Private
 
     private func rebuildButtons() {
-        while candidateButtons.count < candidates.count {
+        let targetCount = min(candidates.count, max(renderedCandidateLimit, candidates.isEmpty ? 0 : Self.initialRenderBatch))
+        renderedCandidateLimit = targetCount
+
+        while candidateButtons.count < targetCount {
             let index = candidateButtons.count
             let btn = makeCandidateButton(mapping: candidates[index], index: index)
             stackView.addArrangedSubview(btn)
@@ -736,16 +807,30 @@ final class CandidateBarView: UIView {
             candidateButtons.append(btn)
         }
 
-        while candidateButtons.count > candidates.count {
+        while candidateButtons.count > targetCount {
             let btn = candidateButtons.removeLast()
             btn.removeFromSuperview()
         }
 
-        for (index, mapping) in candidates.enumerated() {
-            configureCandidateButton(candidateButtons[index], mapping: mapping, index: index)
+        for index in 0..<targetCount {
+            configureCandidateButton(candidateButtons[index], mapping: candidates[index], index: index)
         }
 
         updateChromeVisibility(hasCandidates: !candidates.isEmpty)
+    }
+
+    private func materializeMoreCandidates(upTo newLimit: Int) {
+        let clampedLimit = min(candidates.count, newLimit)
+        guard clampedLimit > candidateButtons.count else { return }
+        renderedCandidateLimit = clampedLimit
+        while candidateButtons.count < clampedLimit {
+            let index = candidateButtons.count
+            let btn = makeCandidateButton(mapping: candidates[index], index: index)
+            stackView.addArrangedSubview(btn)
+            btn.heightAnchor.constraint(equalTo: stackView.heightAnchor).isActive = true
+            configureCandidateButton(btn, mapping: candidates[index], index: index)
+            candidateButtons.append(btn)
+        }
     }
 
     private func updateChromeVisibility(hasCandidates: Bool) {
@@ -1073,6 +1158,16 @@ final class CandidateBarView: UIView {
             scrollView.setContentOffset(.zero, animated: true)
         }
         delegate?.candidateBarViewDidRequestMore(self)
+    }
+}
+
+extension CandidateBarView: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard renderedCandidateLimit < candidates.count else { return }
+        let remaining = scrollView.contentSize.width - (scrollView.contentOffset.x + scrollView.bounds.width)
+        if remaining < 160 {
+            materializeMoreCandidates(upTo: min(candidates.count, renderedCandidateLimit + Self.loadMoreBatch))
+        }
     }
 }
 

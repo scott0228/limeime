@@ -43,6 +43,7 @@ import org.limeime.data.Keyboard;
 import org.limeime.data.Mapping;
 import org.limeime.data.PhoneticKeyboardType;
 import org.limeime.data.Related;
+import org.limeime.global.BoundedLruCache;
 import org.limeime.global.LIMEPreferenceManager;
 import org.limeime.global.LIMEProgressListener;
 import org.limeime.global.LIMEUtilities;
@@ -426,11 +427,13 @@ public class LimeDB extends LimeSQLiteOpenHelper {
 
     private boolean isPhysicalKeyboardPressed = false;
 
-    private static ConcurrentHashMap<String, Boolean> blackListCache = null;
+    private static BoundedLruCache<String, Boolean> blackListCache = null;
 
     private final LIMEPreferenceManager mLIMEPref;
 
     private final Context mContext;
+    private volatile long lastHealthCheckMs = 0L;
+    private static final long HEALTH_CHECK_INTERVAL_MS = 5000L;
 
     private Thread importThread = null;
     private Thread exportThread = null;
@@ -464,12 +467,14 @@ public class LimeDB extends LimeSQLiteOpenHelper {
     public LimeDB(Context context) {
 
         super(context, LIME.DATABASE_NAME, DATABASE_VERSION);
-        this.mContext = context;
+        Context appContext = context != null ? context.getApplicationContext() : null;
+        this.mContext = appContext != null ? appContext : context;
 
-        mLIMEPref = new LIMEPreferenceManager(mContext.getApplicationContext());
+        mLIMEPref = new LIMEPreferenceManager(this.mContext);
 
-
-        blackListCache = new ConcurrentHashMap<>(LIME.LIMEDB_CACHE_SIZE);
+        if (blackListCache == null) {
+            blackListCache = new BoundedLruCache<>(512);
+        }
 
 
         // Jeremy '12,4,7 open DB connection in constructor
@@ -997,7 +1002,12 @@ public class LimeDB extends LimeSQLiteOpenHelper {
         if (!force_reload && databaseOnHold && Thread.currentThread() != importThread) return false;
 
         if (!force_reload && db != null && db.isOpen()) {
+            long now = SystemClock.uptimeMillis();
+            if (lastHealthCheckMs != 0L && (now - lastHealthCheckMs) < HEALTH_CHECK_INTERVAL_MS) {
+                return true;
+            }
             try (Cursor cursor = db.rawQuery("SELECT 1", null)) {
+                lastHealthCheckMs = now;
                 return true;
             } catch (Exception e) {
                 Log.w(TAG, "openDBConnection(): existing database handle is stale, reopening", e);
@@ -1024,7 +1034,9 @@ public class LimeDB extends LimeSQLiteOpenHelper {
         }
         db = this.getWritableDatabase();
         databaseOnHold = false;
-        return db != null && db.isOpen();
+        boolean opened = db != null && db.isOpen();
+        lastHealthCheckMs = opened ? SystemClock.uptimeMillis() : 0L;
+        return opened;
     }
 
     public void ensureCurrentDatabase() {
@@ -1050,9 +1062,45 @@ public class LimeDB extends LimeSQLiteOpenHelper {
         RelatedUpdate.startIfNeeded(db, mContext, () -> org.limeime.SearchServer.resetCache(true));
     }
 
+    /**
+     * Releases SQLite page caches, idle auxiliary databases, and optional runtime caches
+     * when the keyboard hides or the system signals memory pressure.
+     */
+    public void releaseMemory(boolean aggressive) {
+        if (aggressive && blackListCache != null) {
+            blackListCache.clear();
+        }
+        if (hanConverter != null && (aggressive || mLIMEPref.getHanCovertOption() == 0)) {
+            try {
+                hanConverter.close();
+            } catch (Exception e) {
+                Log.w(TAG, "releaseMemory(): error closing hanConverter", e);
+            }
+            hanConverter = null;
+        }
+        SQLiteDatabase current = db;
+        if (current != null && current.isOpen() && !databaseOnHold) {
+            LimeDatabaseFile.shrinkMemory(current);
+        }
+        try {
+            SQLiteDatabase.releaseMemory();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "SQLiteDatabase.releaseMemory() failed", e);
+        }
+    }
+
     @Override
     public void close() {
         RelatedUpdate.stop();
+        lastHealthCheckMs = 0L;
+        if (hanConverter != null) {
+            try {
+                hanConverter.close();
+            } catch (Exception e) {
+                Log.w(TAG, "close(): error closing hanConverter", e);
+            }
+            hanConverter = null;
+        }
         super.close();
     }
 
@@ -3386,23 +3434,34 @@ public class LimeDB extends LimeSQLiteOpenHelper {
             if(DEBUG)
                 Log.i(TAG,"buildQueryResult(): code=" + query_code + ", similar code limit=" + sLimit );
 
+            final int colWord = cursor.getColumnIndex(FIELD_WORD);
+            final int colCode = cursor.getColumnIndex(FIELD_CODE);
+            final int colId = cursor.getColumnIndex(FIELD_ID);
+            final int colScore = cursor.getColumnIndex(FIELD_SCORE);
+            final int colBaseScore = cursor.getColumnIndex(FIELD_BASESCORE);
+            final int colExactMatch = cursor.getColumnIndex(FILE_EXACT_MATCH);
+            final int colNoToneCode = buildValidCodeList ? cursor.getColumnIndex(FIELD_NO_TONE_CODE) : -1;
+            final int strippedQueryLen = (buildValidCodeList && searchNoToneColumn && query_code != null)
+                    ? query_code.replaceAll("[3467 ]", "").trim().length()
+                    : -1;
+
             do {
-                String word = getCursorString(cursor,FIELD_WORD);
+                String word = colWord >= 0 ? cursor.getString(colWord) : "";
                 //skip if word is null
                 if (word == null || word.trim().isEmpty())
                     continue;
-                String code = getCursorString(cursor,FIELD_CODE);
+                String code = colCode >= 0 ? cursor.getString(colCode) : "";
                 Mapping m = new Mapping();
                 m.setCode(code);
                 m.setCodeorig(codeorig);
                 m.setWord(word);
-                m.setId(getCursorString(cursor, FIELD_ID));
-                m.setScore(getCursorInt(cursor, FIELD_SCORE));
-                m.setBasescore(getCursorInt(cursor, FIELD_BASESCORE));
+                m.setId(colId >= 0 ? cursor.getString(colId) : "");
+                m.setScore(colScore >= 0 ? cursor.getInt(colScore) : 0);
+                m.setBasescore(colBaseScore >= 0 ? cursor.getInt(colBaseScore) : 0);
 
                 //String relatedlist = (betweenSearch)?null: cursor.getString(relatedColumn);
 
-                boolean exactMatch = getCursorString(cursor, FILE_EXACT_MATCH).equals("1"); //Jeremy '15,6,3 new exact match virtual column built in query time.
+                boolean exactMatch = colExactMatch >= 0 && "1".equals(cursor.getString(colExactMatch)); //Jeremy '15,6,3 new exact match virtual column built in query time.
                 //m.setHighLighted((betweenSearch) && !exactMatch);//Jeremy '12,5,30 exact match, not from related list
 
                 //Jeremy 15,6,3 new exact or partial record type
@@ -3414,9 +3473,9 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                 //Jeremy '11,8,26 build valid code map
                 //jeremy '11,8,30 add limit for valid code words for composing display
                 if (buildValidCodeList) {
-                    String noToneCode = getCursorString(cursor,FIELD_NO_TONE_CODE);
+                    String noToneCode = colNoToneCode >= 0 ? cursor.getString(colNoToneCode) : "";
                     if (searchNoToneColumn && noToneCode != null
-                            && noToneCode.trim().length() == query_code.replaceAll("[3467 ]", "").trim().length()
+                            && noToneCode.trim().length() == strippedQueryLen
                             && validCodeMap.size() < DUALCODE_COMPOSING_LIMIT)
                         validCodeMap.add(noToneCode);
                     else if (code != null && code.length() == query_code.length())
@@ -3538,7 +3597,7 @@ public class LimeDB extends LimeSQLiteOpenHelper {
         if (DEBUG)
             Log.i(TAG, "getRelatedPhrase(), " + getAllRecords);
 
-        List<Mapping> result = new LinkedList<>();
+        List<Mapping> result = new ArrayList<>();
 
 
         if (mLIMEPref.getSimiliarEnable()) {
@@ -3553,10 +3612,11 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                 //Jeremy '12,12,21 Add limitClause to limit candidates in only 1 page first.
                 //					to do 2 stage query.
                 //Jeremy '14,12,38 Add query on word length > 1 to include last character into query
-                // The limit counts different words, so it is not in the query.
+                // Cap SQL rows conservatively above distinct-word limit so CursorWindow never buffers thousands of rows.
                 int limit = Integer.parseInt(getAllRecords ? FINAL_RESULT_LIMIT : INITIAL_RESULT_LIMIT);
 
                 int pwordCodePointLength = pword.codePointCount(0, pword.length());
+                int sqlLimit = (pwordCodePointLength > 1 ? limit * 3 : limit * 2) + 16;
                 if (pwordCodePointLength > 1) {
 
                     String last = codePointSubstring(pword, pwordCodePointLength - 1, pwordCodePointLength);
@@ -3568,7 +3628,7 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                                     + FIELD_DIC_pword + " = ? or " + FIELD_DIC_pword + " = ?)"
                                     + " and " + FIELD_DIC_cword + " is not null"
                                     + " order by len desc, " + LIME.DB_RELATED_COLUMN_USERSCORE + " desc, "
-                                    + LIME.DB_RELATED_COLUMN_BASESCORE + " desc ";
+                                    + LIME.DB_RELATED_COLUMN_BASESCORE + " desc LIMIT " + sqlLimit;
 
                     if (DEBUG)
                         Log.i(TAG, "getRelatedPhrase() selectString = " + selectString);
@@ -3584,38 +3644,47 @@ public class LimeDB extends LimeSQLiteOpenHelper {
 
 
                 } else {
-                    cursor = db.query(LIME.DB_TABLE_RELATED, null,
+                    cursor = db.query(LIME.DB_TABLE_RELATED,
+                            new String[]{LIME.DB_RELATED_COLUMN_ID, FIELD_DIC_pword, FIELD_DIC_cword,
+                                    LIME.DB_RELATED_COLUMN_BASESCORE, LIME.DB_RELATED_COLUMN_USERSCORE},
                             FIELD_DIC_pword + " = ? and " + FIELD_DIC_cword + " is not null ",
-                            new String[]{pword}, null, null, LIME.DB_RELATED_COLUMN_USERSCORE + " DESC, "
-                            + LIME.DB_RELATED_COLUMN_BASESCORE + " DESC");
+                            new String[]{pword}, null, null,
+                            LIME.DB_RELATED_COLUMN_USERSCORE + " DESC, " + LIME.DB_RELATED_COLUMN_BASESCORE + " DESC",
+                            String.valueOf(sqlLimit));
                 }
                 if (cursor != null) {
+                    try (Cursor c = cursor) {
+                        if (c.moveToFirst()) {
+                            final int colId = c.getColumnIndex(LIME.DB_RELATED_COLUMN_ID);
+                            final int colPword = c.getColumnIndex(LIME.DB_RELATED_COLUMN_PWORD);
+                            final int colCword = c.getColumnIndex(LIME.DB_RELATED_COLUMN_CWORD);
+                            final int colUserScore = c.getColumnIndex(LIME.DB_RELATED_COLUMN_USERSCORE);
+                            final int colBaseScore = c.getColumnIndex(LIME.DB_RELATED_COLUMN_BASESCORE);
 
-                    if (cursor.moveToFirst()) {
+                            Set<String> words = new HashSet<>(Math.min(limit * 2, 64));
+                            do {
+                                String word = colCword >= 0 ? c.getString(colCword) : "";
+                                if (word == null || word.isEmpty() || !words.add(word)) continue;
+                                Mapping munit = new Mapping();
 
-                        Set<String> words = new HashSet<>();
-                        do {
-                            String word = getCursorString(cursor, LIME.DB_RELATED_COLUMN_CWORD);
-                            if (word == null || word.isEmpty() || !words.add(word)) continue;
-                            Mapping munit = new Mapping();
+                                munit.setId(colId >= 0 ? c.getString(colId) : "");
+                                munit.setPword(colPword >= 0 ? c.getString(colPword) : "");
+                                munit.setWord(word);
+                                munit.setScore(colUserScore >= 0 ? c.getInt(colUserScore) : 0);
+                                munit.setBasescore(colBaseScore >= 0 ? c.getInt(colBaseScore) : 0);
+                                munit.setCode("");  munit.setRelatedPhraseRecord();
+                                result.add(munit);
+                            } while (words.size() < limit && c.moveToNext());
 
-                            munit.setId(getCursorString(cursor, LIME.DB_RELATED_COLUMN_ID));
-                            munit.setPword(getCursorString(cursor, LIME.DB_RELATED_COLUMN_PWORD));
-                            munit.setWord(word);
-                            munit.setScore(getCursorInt(cursor, LIME.DB_RELATED_COLUMN_USERSCORE));
-                            munit.setBasescore(getCursorInt(cursor, LIME.DB_RELATED_COLUMN_BASESCORE));
-                            munit.setCode("");  munit.setRelatedPhraseRecord();
-                            result.add(munit);
-                        } while (words.size() < limit && cursor.moveToNext());
-                        Mapping temp = new Mapping();
-                        temp.setCode("has_more_records");
-                        temp.setWord("...");
-                        temp.setHasMoreRecordsMarkRecord();
-
-                        if (!getAllRecords && words.size() == limit)
-                            result.add(temp);
+                            if (!getAllRecords && words.size() == limit) {
+                                Mapping temp = new Mapping();
+                                temp.setCode("has_more_records");
+                                temp.setWord("...");
+                                temp.setHasMoreRecordsMarkRecord();
+                                result.add(temp);
+                            }
+                        }
                     }
-                    cursor.close();
                 }
             }
         }
@@ -6907,9 +6976,30 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                     try (BufferedWriter fout = new BufferedWriter(writer)) {
                         progressStatus = mContext.getString(R.string.l3_database_exporting);
                         if (isRelatedTable) {
-                            // Export related table format: pword|cword|basescore|userscore
-                            List<Related> relatedList = getRelated(null, 0, 0);
-                            if (relatedList.isEmpty()) {
+                            // Stream related table directly from Cursor to avoid 15-40 MB peak list allocation.
+                            int totalRecords = 0;
+                            boolean useEscapedFormat = false;
+                            final String[] relatedCols = new String[]{
+                                    LIME.DB_RELATED_COLUMN_PWORD,
+                                    LIME.DB_RELATED_COLUMN_CWORD,
+                                    LIME.DB_RELATED_COLUMN_BASESCORE,
+                                    LIME.DB_RELATED_COLUMN_USERSCORE
+                            };
+                            final String relatedOrder = LIME.DB_RELATED_COLUMN_USERSCORE + " DESC, "
+                                    + LIME.DB_RELATED_COLUMN_BASESCORE + " DESC";
+                            try (Cursor scan = db.query(LIME.DB_TABLE_RELATED,
+                                    new String[]{LIME.DB_RELATED_COLUMN_PWORD, LIME.DB_RELATED_COLUMN_CWORD},
+                                    null, null, null, null, null)) {
+                                totalRecords = scan.getCount();
+                                while (scan.moveToNext()) {
+                                    if (needsEscapedField(scan.getString(0), "|", false)
+                                            || needsEscapedField(scan.getString(1), "|", false)) {
+                                        useEscapedFormat = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (totalRecords == 0) {
                                 Log.w(TAG, "exportTxtTable(): No related records to export");
                                 if (progressListener != null) {
                                     progressListener.onError(-1, "No related records to export");
@@ -6917,16 +7007,7 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                                 return;
                             }
 
-                            int totalRecords = relatedList.size();
                             int processedRecords = 0;
-                            boolean useEscapedFormat = false;
-                            for (Related w : relatedList) {
-                                if (needsEscapedField(w.getPword(), "|", false)
-                                        || needsEscapedField(w.getCword(), "|", false)) {
-                                    useEscapedFormat = true;
-                                    break;
-                                }
-                            }
                             if (useEscapedFormat) {
                                 fout.write("@format@|lime-text-v2");
                                 fout.newLine();
@@ -6934,34 +7015,60 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                             fout.write("%chardef begin");
                             fout.newLine();
 
-                            // Write records
-                            for (Related w : relatedList) {
-                                if (threadAborted) break;
-                                
-                                // Skip records with null or empty pword/cword to match import validation
-                                // Import requires both pword and cword to be non-empty (see importTxtTable line 3488)
-                                if (w.getPword() == null || w.getCword() == null ||
-                                        w.getPword().isEmpty() || w.getCword().isEmpty()) {
-                                    Log.w(TAG,"Skipped record with pWord ="+w.getPword() + ", cWord= " + w.getCword() + ", base score= " + w.getBasescore() + ", user score= " + w.getUserscore() + ".");
-                                    continue;
-                                }
-                                String pword = useEscapedFormat ? escapeField(w.getPword(), "|") : w.getPword();
-                                String cword = useEscapedFormat ? escapeField(w.getCword(), "|") : w.getCword();
-                                String s = pword + "|" + cword + "|" + w.getBasescore() + "|" + w.getUserscore();
-                                fout.write(s);
-                                fout.newLine();
-                                
-                                processedRecords++;
-                                progressPercentageDone = (int) ((float) processedRecords / (float) totalRecords * 100);
-                                progressStatus = mContext.getString(R.string.l3_database_exporting_records) + progressPercentageDone + "%";
+                            try (Cursor cursor = db.query(LIME.DB_TABLE_RELATED, relatedCols,
+                                    null, null, null, null, relatedOrder)) {
+                                while (cursor.moveToNext()) {
+                                    if (threadAborted) break;
 
+                                    String rawPword = cursor.getString(0);
+                                    String rawCword = cursor.getString(1);
+                                    int baseScore = cursor.getInt(2);
+                                    int userScore = cursor.getInt(3);
+
+                                    // Skip records with null or empty pword/cword to match import validation
+                                    if (rawPword == null || rawCword == null ||
+                                            rawPword.isEmpty() || rawCword.isEmpty()) {
+                                        Log.w(TAG, "Skipped record with pWord =" + rawPword + ", cWord= " + rawCword + ", base score= " + baseScore + ", user score= " + userScore + ".");
+                                        continue;
+                                    }
+                                    String pword = useEscapedFormat ? escapeField(rawPword, "|") : rawPword;
+                                    String cword = useEscapedFormat ? escapeField(rawCword, "|") : rawCword;
+                                    fout.write(pword);
+                                    fout.write('|');
+                                    fout.write(cword);
+                                    fout.write('|');
+                                    fout.write(Integer.toString(baseScore));
+                                    fout.write('|');
+                                    fout.write(Integer.toString(userScore));
+                                    fout.newLine();
+
+                                    processedRecords++;
+                                    progressPercentageDone = (int) ((float) processedRecords / (float) totalRecords * 100);
+                                    progressStatus = mContext.getString(R.string.l3_database_exporting_records) + progressPercentageDone + "%";
+                                }
                             }
                             fout.write("%chardef end");
                             fout.newLine();
                         } else {
-                            // Export regular table format: code|word|score|basescore
-                            List<Record> records = getRecordsInTableOrder(table);
-                            if (records.isEmpty()) {
+                            // Stream regular table directly from Cursor in table order to avoid full-table RAM spike.
+                            final String where = "ifnull(" + LIME.DB_COLUMN_WORD + ", '') <> ''";
+                            int totalRecords = 0;
+                            boolean useEscapedFormat = false;
+                            try (Cursor scan = db.query(table,
+                                    new String[]{LIME.DB_COLUMN_CODE, LIME.DB_COLUMN_WORD},
+                                    where, null, null, null, null)) {
+                                totalRecords = scan.getCount();
+                                while (scan.moveToNext()) {
+                                    String rawCode = scan.getString(0);
+                                    String normalizedCode = rawCode != null ? rawCode.toLowerCase(Locale.ROOT) : null;
+                                    if (needsEscapedField(normalizedCode, "|", true)
+                                            || needsEscapedField(scan.getString(1), "|", false)) {
+                                        useEscapedFormat = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (totalRecords == 0) {
                                 Log.w(TAG, "exportTxtTable(): No records to export");
                                 if (progressListener != null) {
                                     progressListener.onError(-1, "No records to export");
@@ -6969,16 +7076,7 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                                 return;
                             }
 
-                            int totalRecords = records.size();
                             int processedRecords = 0;
-                            boolean useEscapedFormat = false;
-                            for (Record w : records) {
-                                if (needsEscapedField(w.getCode(), "|", true)
-                                        || needsEscapedField(w.getWord(), "|", false)) {
-                                    useEscapedFormat = true;
-                                    break;
-                                }
-                            }
 
                             // Write IM info headers if provided
                             if (imConfig != null && !imConfig.isEmpty()) {
@@ -7057,25 +7155,42 @@ public class LimeDB extends LimeSQLiteOpenHelper {
                             fout.write("%chardef begin");
                             fout.newLine();
 
-                            // Write records
-                            for (Record w : records) {
-                                if (threadAborted) break;
-                                
-                                if (w.getWord() == null || w.getWord().equals("null")) {
-                                    Log.w(TAG,"Skipped record with code ="+w.getCode() + ", word= " + w.getWord() + ", base score= " + w.getBasescore() + ", user score= " + w.getScore() + ".");
+                            final String[] tableCols = new String[]{
+                                    LIME.DB_COLUMN_CODE,
+                                    LIME.DB_COLUMN_WORD,
+                                    LIME.DB_COLUMN_SCORE,
+                                    LIME.DB_COLUMN_BASESCORE
+                            };
+                            try (Cursor cursor = db.query(table, tableCols, where, null, null, null,
+                                    LIME.DB_COLUMN_ID + " ASC")) {
+                                while (cursor.moveToNext()) {
+                                    if (threadAborted) break;
 
-                                    continue;
+                                    String rawCode = cursor.getString(0);
+                                    String rawWord = cursor.getString(1);
+                                    int score = cursor.getInt(2);
+                                    int baseScore = cursor.getInt(3);
+
+                                    if (rawWord == null || rawWord.equals("null")) {
+                                        Log.w(TAG, "Skipped record with code =" + rawCode + ", word= " + rawWord + ", base score= " + baseScore + ", user score= " + score + ".");
+                                        continue;
+                                    }
+                                    String normalizedCode = rawCode != null ? rawCode.toLowerCase(Locale.ROOT) : "";
+                                    String code = useEscapedFormat ? escapeField(normalizedCode, "|") : normalizedCode;
+                                    String word = useEscapedFormat ? escapeField(rawWord, "|") : rawWord;
+                                    fout.write(code);
+                                    fout.write('|');
+                                    fout.write(word);
+                                    fout.write('|');
+                                    fout.write(Integer.toString(score));
+                                    fout.write('|');
+                                    fout.write(Integer.toString(baseScore));
+                                    fout.newLine();
+
+                                    processedRecords++;
+                                    progressPercentageDone = (int) ((float) processedRecords / (float) totalRecords * 100);
+                                    progressStatus = mContext.getString(R.string.l3_database_exporting_records) + processedRecords + "/" + totalRecords;
                                 }
-                                String code = useEscapedFormat ? escapeField(w.getCode(), "|") : w.getCode();
-                                String word = useEscapedFormat ? escapeField(w.getWord(), "|") : w.getWord();
-                                String s = code + "|" + word + "|" + w.getScore() + "|" + w.getBasescore();
-                                fout.write(s);
-                                fout.newLine();
-                                
-                                processedRecords++;
-                                progressPercentageDone = (int) ((float) processedRecords / (float) totalRecords * 100);
-                                progressStatus = mContext.getString(R.string.l3_database_exporting_records) + processedRecords + "/" + totalRecords;
-
                             }
                             fout.write("%chardef end");
                             fout.newLine();

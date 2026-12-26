@@ -24,6 +24,7 @@ public class LimePreferenceFragment extends Fragment {
     private MaterialToolbar toolbar;
     private CharSequence rootTitle;
     private OnBackPressedCallback backCallback;
+    private androidx.fragment.app.FragmentManager.OnBackStackChangedListener backStackChangedListener;
 
     public static LimePreferenceFragment newInstance() {
         return new LimePreferenceFragment();
@@ -93,15 +94,27 @@ public class LimePreferenceFragment extends Fragment {
         // runs AFTER the FragmentManager has finished its transaction (the
         // listener can fire mid-transaction with the new fragment not yet laid
         // out, leaving the toolbar's navigation button in a non-clickable state).
-        getChildFragmentManager().addOnBackStackChangedListener(() -> {
+        backStackChangedListener = () -> {
             View v = getView();
             if (v != null) {
                 v.post(this::syncToolbarToBackStack);
             } else {
                 syncToolbarToBackStack();
             }
-        });
+        };
+        getChildFragmentManager().addOnBackStackChangedListener(backStackChangedListener);
         syncToolbarToBackStack();
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (backStackChangedListener != null) {
+            getChildFragmentManager().removeOnBackStackChangedListener(backStackChangedListener);
+            backStackChangedListener = null;
+        }
+        toolbar = null;
+        backCallback = null;
+        super.onDestroyView();
     }
 
     /** Push toolbar state to match the currently-visible nested screen depth. */

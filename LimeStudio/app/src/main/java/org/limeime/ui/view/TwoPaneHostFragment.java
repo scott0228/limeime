@@ -12,7 +12,6 @@ import androidx.lifecycle.ViewModelProvider;
 import androidx.slidingpanelayout.widget.SlidingPaneLayout;
 
 import org.limeime.R;
-import org.limeime.data.ImConfig;
 import org.limeime.ui.viewmodel.ImNavigationViewModel;
 
 /**

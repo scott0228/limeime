@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -114,14 +114,8 @@ final class LimeDB {
     /// iOS is always soft-keyboard so this mirrors the softKeyboard=true path in Android.
     var sortSuggestions: Bool = true
 
-    // Chinese punctuation set to filter from related-phrase learning (mirrors ChineseSymbol.chineseSymbols)
-    private static let chineseSymbolsToFilter: Set<String> = [
-        "，", "。", "、", "；", "：", "？", "！",
-        "「", "」", "『", "』", "【", "】", "〔", "〕",
-        "（", "）", "《", "》", "〈", "〉",
-        "…", "——", "～", "·", "※",
-        "\u{201C}", "\u{201D}", "\u{2018}", "\u{2019}"
-    ]
+    // Chinese punctuation set to filter from related-phrase learning (single source of truth in ChineseSymbol)
+    private static let chineseSymbolsToFilter: Set<String> = Set(ChineseSymbol.standardSet)
 
     // Blacklist cache: maps tableName_code → true for codes that return no DB results
     @Locked private var blackListCache: [String: Bool] = [:]
@@ -198,14 +192,24 @@ final class LimeDB {
         // SQLite does not wait when a transaction that began with reading wants to write.
         config.busyMode = .timeout(1)
         config.defaultTransactionKind = .immediate
+        let isExtension = tracksHotLearning || SyncDatabaseLocator.isKeyboardExtension()
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA journal_mode = WAL")
-            try db.execute(sql: "PRAGMA cache_size = -4096")   // 4 MB page cache
-            try db.execute(sql: "PRAGMA mmap_size = 8388608")  // 8 MB mmap — skips pread() for cold page reads
+            // Keep dirty SQLite page cache lean inside the strict ~48-60 MB keyboard extension Jetsam limit;
+            // SearchServer's bounded cache already serves hot queries at ~1.5 us.
+            try db.execute(sql: isExtension ? "PRAGMA cache_size = -1024" : "PRAGMA cache_size = -4096")
+            try db.execute(sql: isExtension ? "PRAGMA mmap_size = 2097152" : "PRAGMA mmap_size = 8388608")
+            try db.execute(sql: "PRAGMA temp_store = FILE")
         }
         dbQueue = try DatabaseQueue(path: path, configuration: config)
         try migrate()
         ensureCurrentDatabase()
+    }
+
+    /// Release cached SQLite pages and idle auxiliary DBs when hidden or under memory pressure.
+    func releaseMemory() {
+        dbQueue.releaseMemory()
+        hanScoreQueue = nil
     }
 
     // MARK: - Schema Migration
@@ -1435,6 +1439,11 @@ final class LimeDB {
         // Jeremy '11,8,30: only build validCodeList when lastValidDualCodeList is nil
         // (mirrors Java: final boolean buildValidCodeList = lastValidDualCodeList == null)
         let buildValidCodeList = lastValidDualCodeList == nil
+        let strippedQueryCount = (buildValidCodeList && searchNoToneColumn)
+            ? queryCode.reduce(into: 0) { count, ch in
+                if ch != "3" && ch != "4" && ch != "6" && ch != "7" && ch != " " { count += 1 }
+            }
+            : 0
 
         for row in rows {
             guard let word = row.optString("word"), !word.isEmpty else { continue }
@@ -1455,10 +1464,9 @@ final class LimeDB {
             // Jeremy '11,8,26 build valid code map (mirrors Java buildQueryResult lines 2780–2788)
             if buildValidCodeList {
                 let noToneCode = (row.optString("code3r") ?? "").trimmingCharacters(in: .whitespaces)
-                let strippedQuery = queryCode.replacingOccurrences(of: "[3467 ]", with: "", options: .regularExpression)
                 if searchNoToneColumn,
                    !noToneCode.isEmpty,
-                   noToneCode.count == strippedQuery.count,
+                   noToneCode.count == strippedQueryCount,
                    validCodeMap.count < LimeDB.DUALCODE_COMPOSING_LIMIT {
                     validCodeMap.insert(noToneCode)
                 } else if !rowCode.isEmpty, rowCode.count == queryCode.count {
@@ -3108,12 +3116,13 @@ final class LimeDB {
     /// Clears all in-memory caches (remap, dual-code, blacklist, key-name).
     /// Call when the user switches IM tables or phonetic keyboard type.
     func resetCache() {
-        blackListCache.removeAll()
-        remapCacheInitial.removeAll()
-        remapCacheFinal.removeAll()
-        keysDefMap.removeAll()
-        keysDualMap.removeAll()
+        blackListCache.removeAll(keepingCapacity: false)
+        remapCacheInitial.removeAll(keepingCapacity: false)
+        remapCacheFinal.removeAll(keepingCapacity: false)
+        keysDefMap.removeAll(keepingCapacity: false)
+        keysDualMap.removeAll(keepingCapacity: false)
         lastValidDualCodeList = nil
+        emojiDataVerified = false
     }
 
     // MARK: - Blacklist Cache (mirrors Android checkBlackList / removeFromBlackList)
@@ -3345,6 +3354,9 @@ final class LimeDB {
                             arguments: [queryCode, nextCode]) != nil
                     }) ?? false
 
+                    if blackListCache.count >= 512 {
+                        blackListCache.removeAll(keepingCapacity: false)
+                    }
                     if hasExtension {
                         blackListCache[cacheKey(dualcode)] = true
                     } else {
@@ -3609,7 +3621,10 @@ final class LimeDB {
         }
     }
 
+    @Locked private var emojiDataVerified = false
+
     private func refreshEmojiDataIfNeeded() {
+        if emojiDataVerified { return }
         do {
             if try !dbQueue.read(LimeDB.hasEmojiTables) {
                 try dbQueue.write { db in
@@ -3624,7 +3639,10 @@ final class LimeDB {
             let hasIntegratedEmojiData = try dbQueue.read { db in
                 try (Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(LimeDB.EMOJI_TABLE_DATA)") ?? 0) > 0
             }
-            guard current != LimeDB.EMOJI_DATA_VERSION || !hasIntegratedEmojiData else { return }
+            guard current != LimeDB.EMOJI_DATA_VERSION || !hasIntegratedEmojiData else {
+                emojiDataVerified = true
+                return
+            }
             guard let url = Bundle.main.url(forResource: "emoji", withExtension: "db") else { return }
             var sourceConfig = Configuration()
             sourceConfig.readonly = true

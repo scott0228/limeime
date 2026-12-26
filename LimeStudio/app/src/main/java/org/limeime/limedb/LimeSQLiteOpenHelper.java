@@ -74,7 +74,8 @@ public abstract class LimeSQLiteOpenHelper {
         
         if (version < 1) throw new IllegalArgumentException("Version must be >= 1, was " + version);
 
-        mContext = context;
+        Context appContext = context != null ? context.getApplicationContext() : null;
+        mContext = appContext != null ? appContext : context;
         mName = name;
         //mFactory = factory;
         mNewVersion = version;

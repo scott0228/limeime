@@ -26,7 +26,8 @@
 <!-- The attributes in this XML file provide configuration information -->
 <!-- for the Search Manager. -->
 
-<input-method xmlns:android="http://schemas.android.com/apk/res/android" 
-        android:settingsActivity="org.limeime.ui.LIMESettings"/>
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+        android:settingsActivity="org.limeime.ui.LIMESettings"
+        android:supportsSwitchingToNextInputMethod="true"/>
 			  
 			  

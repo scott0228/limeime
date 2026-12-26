@@ -45,6 +45,7 @@ public class LIMEKeyboard extends LIMEBaseKeyboard {
 
 	private Key mShiftKey;
     private Key mEnterKey;
+    private Key mDoneKey;
 	    
     private static final int SHIFT_OFF = 0;
     private static final int SHIFT_ON = 1;
@@ -65,6 +66,7 @@ public class LIMEKeyboard extends LIMEBaseKeyboard {
     private static Drawable mShiftKeyIcon;
     private static Drawable mShiftKeyShiftedIcon;
     private static Drawable mDoneKeyIcon;
+    private static Drawable mGlobeKeyIcon;
 
     private static Drawable mSearchKeyIcon;
     private static int mSpaceKeyVerticalCorrection;
@@ -116,6 +118,7 @@ public class LIMEKeyboard extends LIMEBaseKeyboard {
             mEnterKeyIcon = a.getDrawable(R.styleable.LIMEKeyboard_enterKeyIcon);
             mSearchKeyIcon = a.getDrawable(R.styleable.LIMEKeyboard_searchKeyIcon);
             mDoneKeyIcon = a.getDrawable(R.styleable.LIMEKeyboard_doneKeyIcon);
+            mGlobeKeyIcon = a.getDrawable(R.styleable.LIMEKeyboard_globeKeyIcon);
             mDeleteKeyIcon = a.getDrawable(R.styleable.LIMEKeyboard_deleteKeyIcon);
             mShiftKeyIcon = a.getDrawable(R.styleable.LIMEKeyboard_shiftKeyIcon);
             mShiftKeyShiftedIcon = a.getDrawable(R.styleable.LIMEKeyboard_shiftKeyShiftedIcon);
@@ -155,6 +158,7 @@ public class LIMEKeyboard extends LIMEBaseKeyboard {
                     key.icon = mDeleteKeyIcon;
                 break;
             case KEYCODE_DONE:
+                mDoneKey = key;
                 if (mDoneKeyIcon != null)
                     key.icon = mDoneKeyIcon;
                 break;
@@ -167,6 +171,19 @@ public class LIMEKeyboard extends LIMEBaseKeyboard {
         }
 
         return key;
+    }
+
+    /**
+     * Switches the bottom-left key (-3) icon between the globe IM-switcher icon and the
+     * legacy close-keyboard icon.
+     */
+    public void setGlobeKeyEnabled(boolean enabled) {
+        if (mDoneKey != null) {
+            Drawable icon = enabled ? mGlobeKeyIcon : mDoneKeyIcon;
+            if (icon != null) {
+                mDoneKey.icon = icon;
+            }
+        }
     }
     
     public void enableShiftLock() {

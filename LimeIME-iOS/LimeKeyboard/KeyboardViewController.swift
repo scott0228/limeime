@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -105,7 +105,21 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
 
     // MARK: - English Prediction (spec §7 — iOS: UITextChecker replaces custom dict)
     private var tempEnglishWord: String = ""
-    private let textChecker = UITextChecker()
+    private var _textChecker: UITextChecker?
+    private let textCheckerLock = NSLock()
+    private var textChecker: UITextChecker {
+        textCheckerLock.lock()
+        defer { textCheckerLock.unlock() }
+        if let existing = _textChecker { return existing }
+        let created = UITextChecker()
+        _textChecker = created
+        return created
+    }
+    private func releaseTextChecker() {
+        textCheckerLock.lock()
+        _textChecker = nil
+        textCheckerLock.unlock()
+    }
 
     // MARK: - Auto-Commit (spec §3)
     private var autoCommit: Int = 0  // 0 = off; >0 = auto-commit at that composing length
@@ -542,16 +556,32 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     /// Called every time the keyboard is dismissed — equivalent to Android postFinishInput().
-    /// Triggers deferred Tier 2 learning: RP learning + LD phrase learning (spec §9, §13.5).
+    /// Triggers deferred Tier 2 learning: RP learning + LD phrase learning (spec §9, §13.5),
+    /// and sheds transient UI/cache/SQLite memory while hidden.
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isKeyboardVisible = false
         keyboardView?.cancelActiveInteractions()
         dismissPopupKeyboard()
+        dismissInlineMenu()
+        limeToastTimer?.invalidate()
+        limeToastTimer = nil
         // Detach window-attached composing popup so it doesn't linger after
         // the keyboard is dismissed.
         hideComposingPopup()
         teardownKeyPreview()
+        if isExpandedCandidatesVisible {
+            hideExpandedCandidates()
+        } else {
+            purgeExpandedCandidatesViews()
+        }
+        if isEmojiPanelVisible {
+            hideEmojiPanel()
+        } else {
+            emojiPanelView?.purgeMemory()
+        }
+        keyboardView?.releaseIdleResources()
+        candidateBar.releaseIdleResources()
         endInterruptedLD()
         // postFinishInput() snapshots scorelist + ldPhraseListArray and dispatches to background
         // internally. The dismiss flush is only a best-effort fast path, queued after that
@@ -569,12 +599,34 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             }
         }
         guard let searchServer else {
-            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) { saved.signal() }
+            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) {
+                DBServer.shared.releaseMemory()
+                saved.signal()
+            }
             return
         }
         searchServer.postFinishInput { [syncQueue] in
-            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) { saved.signal() }
+            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) {
+                searchServer.trimMemory(aggressive: false)
+                saved.signal()
+            }
         }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        if !isExpandedCandidatesVisible {
+            purgeExpandedCandidatesViews()
+        }
+        if emojiPanelView?.isHidden != false {
+            emojiPanelView?.purgeMemory()
+        }
+        LayoutLoader.clearCache()
+        keyboardView?.releaseIdleResources()
+        candidateBar.releaseIdleResources()
+        releaseTextChecker()
+        searchServer?.trimMemory(aggressive: true)
+        DBServer.shared.releaseMemory()
     }
 
     /// A sync can replace the search server while the user types. The old one still has words to learn.
@@ -1128,7 +1180,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             // `dictionary` table which no longer exists once the scored-dictionary seed
             // ships. Keeps SearchServer UIKit-free via a plain (String) -> [String] closure.
             // See docs/ENG_AUTO_COMPLETION.md "iOS impact of the seed change".
-            Self.useAppleWords(self.textChecker, in: ss)
+            Self.useAppleWords({ [weak self] in self?.textChecker }, in: ss)
 
             // Reconcile the active IM after a (re)prepare (§1.7 Rule 2). First setup has
             // no trustworthy live IM yet (a fresh process may open in English mode), so
@@ -1165,7 +1217,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             // so refreshImKeys must run AFTER setPhoneticKeyboardType.
             self.refreshImKeys()
             self.applyFeedbackSettings()
-            self.preloadEmojiCategoryPages()
+            // Load emoji category pages lazily on first emoji panel open to save ~300-450 KB at startup.
 
             // setupDatabase() runs asynchronously and can complete after viewWillAppear()
             // already chose a layout from stale/empty activatedIMs. Re-read the current
@@ -1474,14 +1526,19 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     /// finds no fault in anything, so then no input counts as a word.
     static func useAppleWords(_ checker: UITextChecker, in searchServer: SearchServer,
                               languages: [String] = UITextChecker.availableLanguages) {
+        useAppleWords({ checker }, in: searchServer, languages: languages)
+    }
+
+    static func useAppleWords(_ checkerProvider: @escaping () -> UITextChecker?, in searchServer: SearchServer,
+                              languages: [String] = UITextChecker.availableLanguages) {
         let knowsEnglish = languages.contains { $0.hasPrefix("en") }
         searchServer.englishCompletionProvider = { word in
-            guard !word.isEmpty else { return [] }
+            guard !word.isEmpty, let checker = checkerProvider() else { return [] }
             let range = NSRange(location: 0, length: (word as NSString).length)
             return checker.completions(forPartialWordRange: range, in: word, language: "en_US") ?? []
         }
         searchServer.englishWordProvider = { word in
-            guard knowsEnglish else { return false }
+            guard knowsEnglish, let checker = checkerProvider() else { return false }
             let range = NSRange(location: 0, length: (word as NSString).length)
             return checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false,
                                                  language: "en_US").location == NSNotFound
@@ -1593,12 +1650,13 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         keyboardView?.showArrowKey      = showArrowKey
         let prevScale = keyboardView?.keySizeScale
         keyboardView?.keySizeScale      = keyboardSize
+        candidateBar?.hapticHandler     = { [weak self] in
+            self?.keyboardView?.fireHaptic()
+        }
         candidateBar?.feedbackVibration = hasVibration
         candidateBar?.vibrateLevel      = vibrateLevel
-        // Pre-warm Taptic Engine so the very first keypress has no cold-start lag.
+        // Pre-warm Taptic Engine once in KeyboardView so all keyboard chrome shares one generator.
         keyboardView?.prepareHapticGenerator()
-        candidateBar?.prepareHapticGenerator()
-        rebuildHapticGenerator()
         let prevFontScale = candidateBar?.fontScale
         candidateBar?.fontScale         = candidateFontScale
         candidateBar?.candidateSwitch   = candidateSwitch
@@ -2918,6 +2976,14 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         candidateBar.isHidden = false
         isExpandedCandidatesVisible = false
         candidateBar.setChevronExpanded(false)
+        purgeExpandedCandidatesViews()
+    }
+
+    private func purgeExpandedCandidatesViews() {
+        expandedContentView?.subviews.forEach { $0.removeFromSuperview() }
+        expandedFirstRowContainer?.subviews.forEach { $0.removeFromSuperview() }
+        expandedCandidates.removeAll(keepingCapacity: false)
+        expandedContentHeightConstraint?.constant = 0
     }
 
     private func reloadExpandedCandidates() {
@@ -3168,35 +3234,12 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         cancelActiveComposingFromCandidateDismiss()
     }
 
-    // Stored haptic generator for the expanded-candidate panel chrome. See KeyboardView
-    // for the rationale — the previous "build a new generator each call" pattern caused
-    // cold-start latency and dropped touch events under fast input.
-    private var hapticGenerator: UIFeedbackGenerator?
-    private var lastHapticAt: CFTimeInterval = 0
-    private let minHapticInterval: CFTimeInterval = 0.025
-
-    private func rebuildHapticGenerator() {
-        guard hasVibration else { hapticGenerator = nil; return }
-        hapticGenerator = KeyboardView.makeHapticGenerator(for: vibrateLevel)
-        hapticGenerator?.prepare()
-    }
-
     /// Fires an impact haptic matching the current vibrateLevel, when vibrate preference
-    /// is enabled. Used by keyboard-extension UI outside KeyboardView/CandidateBarView
-    /// (e.g. the expanded-candidate collapse chevron).
+    /// is enabled. Delegates to KeyboardView's single pre-warmed UIFeedbackGenerator so
+    /// the keyboard extension avoids keeping duplicate Taptic Engine handles.
     private func fireHapticIfEnabled() {
         guard hasVibration else { return }
-        let now = CACurrentMediaTime()
-        guard now - lastHapticAt >= minHapticInterval else { return }
-        lastHapticAt = now
-        if hapticGenerator == nil { rebuildHapticGenerator() }
-        guard let gen = hapticGenerator else { return }
-        if let impact = gen as? UIImpactFeedbackGenerator {
-            impact.impactOccurred()
-        } else if let sel = gen as? UISelectionFeedbackGenerator {
-            sel.selectionChanged()
-        }
-        gen.prepare()
+        keyboardView?.fireHaptic()
     }
 
     private func clearSuggestions() {
@@ -4716,7 +4759,10 @@ extension KeyboardViewController: KeyboardViewDelegate {
                     hRow.alignment = .center
                     let seg = UISegmentedControl(items: labels)
                     seg.selectedSegmentIndex = max(0, min(selected, labels.count - 1))
-                    seg.addAction(UIAction { _ in onSelect(seg.selectedSegmentIndex) }, for: .valueChanged)
+                    seg.addAction(UIAction { action in
+                        guard let control = action.sender as? UISegmentedControl else { return }
+                        onSelect(control.selectedSegmentIndex)
+                    }, for: .valueChanged)
                     let col = UIStackView(arrangedSubviews: [hRow, seg])
                     col.axis = segmentedAxis
                     col.spacing = 8
@@ -4726,7 +4772,10 @@ extension KeyboardViewController: KeyboardViewDelegate {
                 } else {
                     let seg = UISegmentedControl(items: labels)
                     seg.selectedSegmentIndex = max(0, min(selected, labels.count - 1))
-                    seg.addAction(UIAction { _ in onSelect(seg.selectedSegmentIndex) }, for: .valueChanged)
+                    seg.addAction(UIAction { action in
+                        guard let control = action.sender as? UISegmentedControl else { return }
+                        onSelect(control.selectedSegmentIndex)
+                    }, for: .valueChanged)
                     let col = UIStackView(arrangedSubviews: [header, seg])
                     col.axis = segmentedAxis
                     col.spacing = 8
@@ -5034,6 +5083,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
         emojiPanelView?.clearSearchText()
         emojiPanelView?.isHidden = true
         emojiPanelView?.setSearchMode(false)
+        emojiPanelView?.purgeMemory()
         emojiSearchField?.resignFirstResponder()
         emojiSearchField?.text = ""
         emojiSearchHeaderView?.isHidden = true
@@ -5969,21 +6019,15 @@ final class EmojiPanelView: UIView, UITextFieldDelegate, UIScrollViewDelegate {
                     column = position.column
                     row = position.row
                 }
+                guard index < page.count else { continue }
                 let button = dequeueEmojiLabel()
-                let isRealEmoji = index < page.count
-                button.text = isRealEmoji ? page[index].word : "\u{25CF}"
+                button.text = page[index].word
                 button.font = UIFont.systemFont(ofSize: emojiFontSize(for: pageButtonSize))
                 button.textAlignment = .center
-                if isRealEmoji {
-                    button.tag = buttonMappings.count
-                    button.textColor = .label
-                    button.backgroundColor = .clear
-                    buttonMappings.append(page[index])
-                } else {
-                    button.tag = -1
-                    button.textColor = UIColor.label.withAlphaComponent(0.001)
-                    button.backgroundColor = UIColor.label.withAlphaComponent(0.001)
-                }
+                button.tag = buttonMappings.count
+                button.textColor = .label
+                button.backgroundColor = .clear
+                buttonMappings.append(page[index])
                 button.frame = CGRect(x: EmojiPanelScrollLayout.cellX(pageOffsetX: pageOffsetX,
                                                                        column: column,
                                                                        cellWidth: cellWidth,
@@ -5994,11 +6038,32 @@ final class EmojiPanelView: UIView, UITextFieldDelegate, UIScrollViewDelegate {
                 emojiContentView.addSubview(button)
             }
         }
-        if reusableEmojiLabels.count > 160 {
-            reusableEmojiLabels.removeFirst(reusableEmojiLabels.count - 160)
+        if reusableEmojiLabels.count > 48 {
+            reusableEmojiLabels.removeFirst(reusableEmojiLabels.count - 48)
         }
         layoutEmojiContent(height: pageHeight)
         updateCategoryHighlightForScroll()
+    }
+
+    /// Release all rendered emoji UILabels, pooled labels, and duplicated emoji page arrays
+    /// (~8-14 MB of AppleColorEmoji backing stores + Mapping copies) when hidden or under memory pressure.
+    func purgeMemory() {
+        for subview in emojiContentView.subviews {
+            subview.removeFromSuperview()
+        }
+        reusableEmojiLabels.removeAll(keepingCapacity: false)
+        buttonMappings.removeAll(keepingCapacity: false)
+        emojiPages.removeAll(keepingCapacity: false)
+        displayEmojiPages.removeAll(keepingCapacity: false)
+        displayPageSourceIndexes.removeAll(keepingCapacity: false)
+        displayPageColumnCounts.removeAll(keepingCapacity: false)
+        displayPageOffsets.removeAll(keepingCapacity: false)
+        categoryStartDisplayPageIndexes.removeAll(keepingCapacity: false)
+        categoryStartDisplayOffsets.removeAll(keepingCapacity: false)
+        renderedDisplayPageIndexes.removeAll(keepingCapacity: false)
+        cachedPagination = nil
+        lastRenderedWidth = 0
+        lastRenderedViewportHeight = 0
     }
 
     private func dequeueEmojiLabel() -> UILabel {
@@ -6032,7 +6097,7 @@ final class EmojiPanelView: UIView, UITextFieldDelegate, UIScrollViewDelegate {
     private func renderPageIndexes(pageWidth: CGFloat) -> [Int] {
         guard !displayEmojiPages.isEmpty else { return [] }
         guard !isSearchMode else { return [0] }
-        let buffer = pageWidth
+        let buffer = pageWidth * 0.5
         let visibleStart = emojiContentOffsetX - buffer
         let visibleEnd = emojiContentOffsetX + pageWidth + buffer
         return displayEmojiPages.indices.filter { index in

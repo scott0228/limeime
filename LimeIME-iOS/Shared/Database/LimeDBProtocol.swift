@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -119,8 +119,13 @@ protocol LimeDBProtocol: AnyObject {
     // MARK: Cache / misc
     func clearTable(_ table: String)
     func resetCache()
+    func releaseMemory()
     func checkPhoneticKeyboardSetting()
     func hanConvert(_ input: String, _ hanOption: Int) -> String
+}
+
+extension LimeDBProtocol {
+    func releaseMemory() {}
 }
 
 // MARK: - LimeDB: LimeDBProtocol

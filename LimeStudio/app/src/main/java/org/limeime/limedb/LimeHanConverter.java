@@ -32,7 +32,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
-
+import org.limeime.global.BoundedLruCache;
 
 
 /**
@@ -64,9 +64,14 @@ public class LimeHanConverter extends SQLiteOpenHelper {
 	private static final String FIELD_WORD = "word";
 	private static final String FIELD_SCORE = "score";
 
+	// Small bounded cache (~16 KB) avoids per-character SQLite queries during TC<->SC conversion.
+	private final BoundedLruCache<Integer, String> convertCache = new BoundedLruCache<>(256);
+
 	
 	public LimeHanConverter(Context context) {
-		super(context, DATABASE_NAME, null, DATABASE_VERSION);
+		super(context != null && context.getApplicationContext() != null
+				? context.getApplicationContext() : context,
+				DATABASE_NAME, null, DATABASE_VERSION);
 	}
 	/**
 	 * Count total amount of specific table
@@ -107,6 +112,18 @@ public class LimeHanConverter extends SQLiteOpenHelper {
 
 		
 	}
+
+	@Override
+	public void onOpen(SQLiteDatabase db) {
+		super.onOpen(db);
+		LimeDatabaseFile.applyMemoryPragmas(db, -256);
+	}
+
+	@Override
+	public synchronized void close() {
+		convertCache.clear();
+		super.close();
+	}
 	
 	public int getBaseScore(String input) {
         if (DEBUG)
@@ -119,11 +136,10 @@ public class LimeHanConverter extends SQLiteOpenHelper {
                 SQLiteDatabase db = this.getReadableDatabase();
 
                 // Use parameterized query to prevent SQL injection
-                cursor = db.query("TCSC", null, FIELD_CODE + " = ?"
+                cursor = db.query("TCSC", new String[]{FIELD_SCORE}, FIELD_CODE + " = ?"
                         , new String[]{input}, null, null, null, null);
                 if (cursor != null && cursor.moveToFirst()) {
-                    int scoreColumn = cursor.getColumnIndex(FIELD_SCORE);
-                    score = cursor.getInt(scoreColumn);
+                    score = cursor.getInt(0);
                 } else if (input.length() > 1)
                     score = 1;  //phase has default score = 1
 
@@ -140,56 +156,59 @@ public class LimeHanConverter extends SQLiteOpenHelper {
     }
 	
 	public String convert(String input, Integer hanConvertOption){
-		StringBuilder output= new StringBuilder(input);
-		//Log.i("LimeHanConverter.convert()","hanConvertOption:"+hanConvertOption);
-		if(!input.isEmpty() && hanConvertOption != 0){
-			String tablename = "";
-			Cursor cursor = null;
-			if(hanConvertOption == 1 ) { //TC to SC
-				tablename = "TCSC";
-			}else if(hanConvertOption == 2) {// SC to TC
-				tablename = "SCTC";
-			}
-			try {
-				SQLiteDatabase db = this.getReadableDatabase();
-				
-				output = new StringBuilder();
-				for(int i=0;i<input.length();i++){
-					// Validate table name to prevent SQL injection
-					if (!tablename.equals("TCSC") && !tablename.equals("SCTC")) {
-						Log.e(TAG, "convert(): Invalid table name: " + tablename);
-						break;
-					}
-					// Use parameterized query to prevent SQL injection
-					String charStr = String.valueOf(input.charAt(i));
-					cursor = db.query(tablename, null, FIELD_CODE + " = ?"
-							, new String[]{charStr}, null, null, null, null);
-				
-					if (cursor != null && cursor.moveToFirst()) {
-						//int codeColumn = cursor.getColumnIndex(FIELD_CODE);
-						int wordColumn = cursor.getColumnIndex(FIELD_WORD);
-						String word = cursor.getString(wordColumn);
-						output.append(word);
-					} else {
-						output.append(input.charAt(i));
-					}
-					
-					// Close cursor after each iteration to prevent resource leak
-					if (cursor != null) {
-						cursor.close();
-						cursor = null;
-					}
+		if (input == null || input.isEmpty() || hanConvertOption == null || hanConvertOption == 0) {
+			return input != null ? input : "";
+		}
+		final String tablename;
+		if (hanConvertOption == 1) { //TC to SC
+			tablename = "TCSC";
+		} else if (hanConvertOption == 2) { // SC to TC
+			tablename = "SCTC";
+		} else {
+			return input;
+		}
+		StringBuilder output = new StringBuilder(input.length());
+		Cursor cursor = null;
+		SQLiteDatabase db = null;
+		final String[] selectionArgs = new String[1];
+		final String[] projection = new String[]{FIELD_WORD};
+		try {
+			for (int i = 0; i < input.length(); i++) {
+				char ch = input.charAt(i);
+				int cacheKey = (hanConvertOption << 16) | ch;
+				String cached = convertCache.get(cacheKey);
+				if (cached != null) {
+					output.append(cached);
+					continue;
 				}
-            } catch (Exception e) {
-				Log.e(TAG, "Error in Han conversion", e);
-				output = new StringBuilder(input);	// never lose a part of the text
-			} finally {
-				// Ensure cursor is closed even if exception occurs
+				if (db == null) {
+					db = this.getReadableDatabase();
+				}
+				selectionArgs[0] = String.valueOf(ch);
+				cursor = db.query(tablename, projection, FIELD_CODE + " = ?",
+						selectionArgs, null, null, null, null);
+				String mapped;
+				if (cursor != null && cursor.moveToFirst()) {
+					String word = cursor.getString(0);
+					mapped = (word != null) ? word : selectionArgs[0];
+				} else {
+					mapped = selectionArgs[0];
+				}
+				convertCache.put(cacheKey, mapped);
+				output.append(mapped);
 				if (cursor != null) {
 					cursor.close();
+					cursor = null;
 				}
 			}
-					
+		} catch (Exception e) {
+			Log.e(TAG, "Error in Han conversion", e);
+			return input;	// never lose a part of the text
+		} finally {
+			// Ensure cursor is closed even if exception occurs
+			if (cursor != null) {
+				cursor.close();
+			}
 		}
 		return output.toString();
 	}

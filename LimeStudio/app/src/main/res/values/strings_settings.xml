@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <!--
   ~ /*
   ~  *
@@ -84,6 +84,8 @@
     <string name="persistent_language_mode_summary">下次切換前保持中英模式</string>
     <string name="number_row_in_english">數字列英文鍵盤</string>
     <string name="number_row_in_english_summary">在英文鍵盤顯示數字列(5列鍵盤)</string>
+    <string name="globe_switch_key">左下角地球切換鍵</string>
+    <string name="globe_switch_key_summary">短按切換下一個 LIME 輸入法，長按開啟系統輸入法清單（關閉時恢復為收起鍵盤／長按選單）</string>
     <string name="disable_software_keyboard">關閉軟體鍵盤顯示</string>
     <string name="fixed_candidate_view_display">選字列固定顯示</string>
     <string name="enable_transparent_candidate_view">選字列使用透明背景</string>

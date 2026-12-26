@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -63,7 +63,10 @@ final class LayoutLoader {
 
     // MARK: - Cache
 
+    private static let maxCachedLayouts = 10
     private static var cache: [String: LimeKeyLayout] = [:]
+    private static var cacheOrder: [String] = []
+    private static var popupResolutionCache: [String: String] = [:]
     private static let lock = NSLock()
 
     /// Set by KeyboardViewController based on the **host app's** trait collection
@@ -78,11 +81,13 @@ final class LayoutLoader {
 
     // MARK: - Public API
 
-    /// Evict all cached layouts — call once per keyboard session start (viewDidLoad) so that
-    /// layout JSON changes in a new build are picked up even if the extension process is reused.
+    /// Evict all cached layouts — call once per keyboard session start (viewDidLoad) or under
+    /// memory pressure so layout JSON changes are picked up and memory is returned promptly.
     static func clearCache() {
         lock.lock()
         cache.removeAll()
+        cacheOrder.removeAll()
+        popupResolutionCache.removeAll()
         lock.unlock()
     }
 
@@ -92,6 +97,10 @@ final class LayoutLoader {
         for resourceId in resourceCandidates(for: id) {
             lock.lock()
             if let cached = cache[resourceId] {
+                if let idx = cacheOrder.firstIndex(of: resourceId) {
+                    cacheOrder.remove(at: idx)
+                    cacheOrder.append(resourceId)
+                }
                 lock.unlock()
                 return cached
             }
@@ -104,6 +113,14 @@ final class LayoutLoader {
                     : layout
                 lock.lock()
                 cache[resourceId] = resolved
+                if let idx = cacheOrder.firstIndex(of: resourceId) {
+                    cacheOrder.remove(at: idx)
+                }
+                cacheOrder.append(resourceId)
+                while cacheOrder.count > maxCachedLayouts {
+                    let evicted = cacheOrder.removeFirst()
+                    cache.removeValue(forKey: evicted)
+                }
                 lock.unlock()
                 return resolved
             }
@@ -279,12 +296,25 @@ final class LayoutLoader {
         guard !ref.isEmpty else { return "" }
         let id = ref.hasPrefix("@xml/") ? String(ref.dropFirst(5)) : ref
         if id == "popup_template" { return "popup_template" }
-        guard let url = Bundle.main.url(forResource: id, withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let json = try? JSONDecoder().decode(JSONLayout.self, from: data),
-              !json.rows.isEmpty
-        else { return "" }
-        return id
+        lock.lock()
+        if let cached = popupResolutionCache[id] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let resolved: String
+        if let url = Bundle.main.url(forResource: id, withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let json = try? JSONDecoder().decode(JSONLayout.self, from: data),
+           !json.rows.isEmpty {
+            resolved = id
+        } else {
+            resolved = ""
+        }
+        lock.lock()
+        popupResolutionCache[id] = resolved
+        lock.unlock()
+        return resolved
     }
 
     private static func parseFromBundle(id: String) -> LimeKeyLayout? {
@@ -333,13 +363,9 @@ final class LayoutLoader {
         return LimeKeyLayout(id: id, rows: rows)
     }
 
-    /// Pre-warm the cache for commonly used layouts in the background.
+    /// Pre-warm only the core fallback layouts in the background to keep extension RAM low.
     static func prefetchCommonLayouts() {
-        let ids = [
-            "lime_phonetic", "lime_phonetic_shift",
-            "lime_abc", "lime_abc_shift",
-            "lime_number", "symbols1", "symbols2", "symbols3",
-        ]
+        let ids = ["lime_abc", "symbols1"]
         DispatchQueue.global(qos: .background).async {
             for id in ids { _ = load(id) }
         }

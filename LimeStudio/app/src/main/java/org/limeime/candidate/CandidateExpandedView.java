@@ -54,8 +54,8 @@ public class CandidateExpandedView extends CandidateView {
     private int mSelRow; //Jeremy '11,8,28
     private int mSelCol; //Jeremy '11,8,28
     //private int mScrollY;
-    private final int[][] mWordX = new int[MAX_SUGGESTIONS][MAX_SUGGESTIONS];
-    private final int[][] mWordWidth = new int[MAX_SUGGESTIONS][MAX_SUGGESTIONS];
+    private final int[] mWordX = new int[MAX_SUGGESTIONS];
+    private final int[] mWordWidth = new int[MAX_SUGGESTIONS];
     private final int[] mRowSize = new int[MAX_SUGGESTIONS];
     private final int[] mRowStartingIndex = new int[MAX_SUGGESTIONS];
     private int mRows = 0;
@@ -134,13 +134,15 @@ public class CandidateExpandedView extends CandidateView {
         final Paint selKeyPaint = mSelKeyPaint;
 
         // Update mSelectedIndex from touch x and y;
-        if (mTouchX != OUT_OF_BOUNDS && mTouchY != OUT_OF_BOUNDS) {
+        if (mTouchX != OUT_OF_BOUNDS && mTouchY != OUT_OF_BOUNDS && mRows > 0) {
             //Jeremy '11,8,23 mTouchY is already relative to view origin, no need to add mScrollY
-            mSelRow = mTouchY / rowHeight;
+            mSelRow = Math.max(0, Math.min(mRows - 1, mTouchY / rowHeight));
 
+            final int rowStart = mRowStartingIndex[mSelRow];
             for (int i = 0; i < mRowSize[mSelRow]; i++) {
-                if (mTouchX >= mWordX[mSelRow][i] && mTouchX < mWordX[mSelRow][i] + mWordWidth[mSelRow][i]) {
-                    mSelectedIndex = mRowStartingIndex[mSelRow] + i;
+                final int idx = rowStart + i;
+                if (idx < MAX_SUGGESTIONS && mTouchX >= mWordX[idx] && mTouchX < mWordX[idx] + mWordWidth[idx]) {
+                    mSelectedIndex = idx;
                     mSelCol = i;
                     break;
                 }
@@ -161,11 +163,14 @@ public class CandidateExpandedView extends CandidateView {
             // Draw highlight on SelectedIndex
             // 29/Aug/2011, Art just ignore if there is an error.
             try {
-                if (mSelectedIndex >= 0) {
-                    canvas.translate(mWordX[mSelRow][mSelCol], mSelRow * rowHeight);
-                    mDrawableSuggestHighlight.setBounds(0, bgPadding.top, mWordWidth[mSelRow][mSelCol], rowHeight);
-                    mDrawableSuggestHighlight.draw(canvas);
-                    canvas.translate(-mWordX[mSelRow][mSelCol], -mSelRow * rowHeight);
+                if (mSelectedIndex >= 0 && mSelRow >= 0 && mSelRow < mRows && mSelCol >= 0) {
+                    final int selIdx = mRowStartingIndex[mSelRow] + mSelCol;
+                    if (selIdx >= 0 && selIdx < MAX_SUGGESTIONS) {
+                        canvas.translate(mWordX[selIdx], mSelRow * rowHeight);
+                        mDrawableSuggestHighlight.setBounds(0, bgPadding.top, mWordWidth[selIdx], rowHeight);
+                        mDrawableSuggestHighlight.draw(canvas);
+                        canvas.translate(-mWordX[selIdx], -mSelRow * rowHeight);
+                    }
                 }
             } catch (ArrayIndexOutOfBoundsException e) {
                 Log.e(TAG, "Error in candidate expanded view", e);
@@ -179,7 +184,8 @@ public class CandidateExpandedView extends CandidateView {
 
                     for (int j = 0; j < mRowSize[i]; j++) {
 
-                        if(mSuggestions == null || mSuggestions.isEmpty() || mSuggestions.get(index) == null){
+                        if (index >= MAX_SUGGESTIONS || mSuggestions == null || mSuggestions.isEmpty()
+                                || index >= mSuggestions.size() || mSuggestions.get(index) == null) {
                             continue;
                         }
                         Mapping mapping = mSuggestions.get(index);
@@ -208,14 +214,14 @@ public class CandidateExpandedView extends CandidateView {
                                 break;
                         }
                         if (mapping.isEmojiRecord()) {
-                            canvas.drawText(suggestion, mWordX[i][j] + X_GAP, Math.round(y * 0.95f), candidateEmojiPaint);
+                            canvas.drawText(suggestion, mWordX[index] + X_GAP, Math.round(y * 0.95f), candidateEmojiPaint);
                         } else {
-                            canvas.drawText(suggestion, mWordX[i][j] + X_GAP, y, candidatePaint);
+                            canvas.drawText(suggestion, mWordX[index] + X_GAP, y, candidatePaint);
                         }
 
 
                         candidatePaint.setColor(mColorSpacer);
-                        float lineX = mWordX[i][j] + mWordWidth[i][j] + 0.5f;
+                        float lineX = mWordX[index] + mWordWidth[index] + 0.5f;
                         canvas.drawLine(lineX, bgPadding.top + rowLineTop(i, rowHeight, mVerticalPadding), lineX,
                                 rowLineBottom(i, rowHeight, mVerticalPadding), candidatePaint);
                         candidatePaint.setFakeBoldText(false);
@@ -262,7 +268,7 @@ public class CandidateExpandedView extends CandidateView {
         int indexInRow = 0;
         mRowStartingIndex[0] = 0;
 
-        final int count = mCount;
+        final int count = Math.min(mCount, Math.min(MAX_SUGGESTIONS, mSuggestions.size()));
         for (int i = 0; i < count; i++) {
             //if(DEBUG)
             //	Log.i(TAG, "prepareLayout():updating:" + i +", indexInRox=" + indexInRow );
@@ -271,7 +277,8 @@ public class CandidateExpandedView extends CandidateView {
             final int wordWidth = wordWidth(paint, suggestion, X_GAP);
 
             // SPLIT_ONE_HAND_KB: wrap rows to the anchored popup width, not the screen.
-            if (x + wordWidth > rowEndX(row, mContentWidth > 0 ? mContentWidth : mScreenWidth, expandWidth)) {
+            if (x + wordWidth > rowEndX(row, mContentWidth > 0 ? mContentWidth : mScreenWidth, expandWidth)
+                    && row + 1 < MAX_SUGGESTIONS) {
                 mRowSize[row] = indexInRow;
                 row++;
                 mRowStartingIndex[row] = i;
@@ -284,14 +291,14 @@ public class CandidateExpandedView extends CandidateView {
             }
 
 
-            mWordX[row][indexInRow] = x;
-            mWordWidth[row][indexInRow] = wordWidth;
+            mWordX[i] = x;
+            mWordWidth[i] = wordWidth;
             x += wordWidth;
 
             if (DEBUG)
-                Log.i(TAG, "prepareLayout():mWorx[" + row + "][" + indexInRow + "]=" + mWordX[row][indexInRow]);
+                Log.i(TAG, "prepareLayout():mWordX[" + i + "]=" + mWordX[i]);
             if (DEBUG)
-                Log.i(TAG, "prepareLayout():mWordWidth[" + row + "][" + indexInRow + "]=" + mWordWidth[row][indexInRow]);
+                Log.i(TAG, "prepareLayout():mWordWidth[" + i + "]=" + mWordWidth[i]);
 
             if (i == count - 1) {
                 mRowSize[row] = indexInRow + 1;

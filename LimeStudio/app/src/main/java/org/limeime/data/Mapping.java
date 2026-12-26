@@ -67,7 +67,7 @@ public class Mapping {
 	// ==================== Display Metadata ====================
 	//Jeremy '12,5,30 changed from string to boolean to indicate if it's from highLighted list or exact match result
 	//Jeremy '15,6,4 renamed to highLighted.
-	private Boolean highLighted = true;
+	private boolean highLighted = true;
 	private int recordType;
 	// On the record of the typed keys: the search server chose the keys, not the next record.
 	private boolean defaultChoice;
@@ -99,7 +99,7 @@ public class Mapping {
 	 */
 	public Mapping(Mapping mapping) {
 		this.setId(mapping.id);
-		this.setCode(mapping.code);
+		this.code = mapping.code;
 		this.setCodeorig(mapping.codeorig);
 		this.setCode3r(mapping.code3r);
 		this.setWord(mapping.word);
@@ -107,7 +107,7 @@ public class Mapping {
 		this.setRelated(mapping.related);
 		this.setScore(mapping.score);
 		this.setBasescore(mapping.basescore);
-		this.setHighLighted(mapping.isHighLighted());
+		this.highLighted = mapping.highLighted;
 		this.setRecordType(mapping.recordType);
 		this.defaultChoice = mapping.defaultChoice;
 		this.knownPhrase = mapping.knownPhrase;
@@ -158,17 +158,14 @@ public class Mapping {
 	 * @return the code (lowercase)
 	 */
 	public String getCode() {
-		if (code != null) {
-			return code.toLowerCase();
-		}
-		return null;
+		return code;
 	}
 
 	/**
 	 * @param code the code to set
 	 */
 	public void setCode(String code) {
-		this.code = code;
+		this.code = (code != null) ? code.toLowerCase(java.util.Locale.ROOT) : null;
 	}
 
 	public String getCodeorig() {
@@ -299,12 +296,16 @@ public class Mapping {
 
 	// ==================== Display Metadata ====================
 
-	public Boolean isHighLighted() {
+	public boolean isHighLighted() {
 		return highLighted;
 	}
 
-	public void setHighLighted(Boolean related) {
+	public void setHighLighted(boolean related) {
 		this.highLighted = related;
+	}
+
+	public void setHighLighted(Boolean related) {
+		this.highLighted = Boolean.TRUE.equals(related);
 	}
 
 	public boolean isDefaultChoice() {

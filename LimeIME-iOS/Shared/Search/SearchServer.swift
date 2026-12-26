@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -78,7 +78,10 @@ final class SearchServer {
     private var relatedCache:   [String: [Mapping]] = [:]  // related phrases as Mapping
     private var blacklistCache: Set<String> = []
     private let cacheLock    = NSLock()
-    private let maxCacheEntries = 1024
+    private let maxCacheEntries = 256
+    private let maxRelatedCacheEntries = 128
+    private let maxEnglishCacheEntries = 128
+    private let maxEmojiCacheEntries = 64
 
     // Score constants
     private let scoreAdjustmentIncrement = 50
@@ -984,8 +987,8 @@ final class SearchServer {
         // Android: if (list.get(0).getWord().matches("[A-Za-z]+"))
         let echoWord = list[0].word
         var item1: [Mapping] = []
-        if echoWord.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil {
-            item1 = db.findEmojiForCandidate(echoWord, locale: .en, limit: 8)
+        if !echoWord.isEmpty, echoWord.utf8.allSatisfy({ ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) }) {
+            item1 = findEmojiForCandidate(echoWord, locale: .en, limit: 8)
             for m in item1 {
                 if emojiCheck.insert(m.word).inserted { emojiList.append(m) }
             }
@@ -996,7 +999,7 @@ final class SearchServer {
             if list.count > 1 {
                 let word2 = list[1].word
                 if !word2.isEmpty, word2.utf8.count > 1, word2.count < 4 {
-                    let item2 = db.findEmojiForCandidate(word2, locale: .tw, limit: 8)
+                    let item2 = findEmojiForCandidate(word2, locale: .tw, limit: 8)
                     if !item2.isEmpty {
                         for m in item2 {
                             if emojiCheck.insert(m.word).inserted { emojiList.append(m) }
@@ -1175,18 +1178,58 @@ final class SearchServer {
     func clearAllCaches() {
         cacheLock.lock()
         cacheGeneration += 1
-        mappingCache.removeAll()
-        relatedCache.removeAll()
-        blacklistCache.removeAll()
+        mappingCache.removeAll(keepingCapacity: false)
+        relatedCache.removeAll(keepingCapacity: false)
+        englishCache.removeAll(keepingCapacity: false)
+        blacklistCache.removeAll(keepingCapacity: false)
+        lastEnglishWord = nil
+        noSuggestionsForLastEnglishWord = false
         cacheLock.unlock()
         clearEmojiCaches()
     }
 
+    private static func isSingleCharRootCacheKey(_ key: String) -> Bool {
+        guard let firstColon = key.firstIndex(of: ":"),
+              let lastColon = key.lastIndex(of: ":"),
+              firstColon < lastColon else { return false }
+        let codeSlice = key[key.index(after: firstColon)..<lastColon]
+        return codeSlice.count <= 1
+    }
+
+    /// Release or trim caches and SQLite memory when hidden or on iOS memory warning.
+    func trimMemory(aggressive: Bool) {
+        if aggressive {
+            prefetchThread?.cancel()
+            clearAllCaches()
+            db.resetCache()
+        } else {
+            cacheLock.lock()
+            relatedCache.removeAll(keepingCapacity: false)
+            englishCache.removeAll(keepingCapacity: false)
+            emojiCache.removeAll(keepingCapacity: false)
+            if mappingCache.count > 96 {
+                // Keep single-character roots hot for instant first-keystroke response, drop multi-char entries.
+                mappingCache = mappingCache.filter { Self.isSingleCharRootCacheKey($0.key) }
+            }
+            cacheLock.unlock()
+            emojiCategoryCacheLock.lock()
+            emojiCategoryPagesCache = nil
+            isEmojiCategoryPreloadInFlight = false
+            emojiCategoryCacheLock.unlock()
+        }
+        db.releaseMemory()
+    }
+
     private func evictIfNeeded() {
         // cacheLock must be held by caller
-        if mappingCache.count >= maxCacheEntries  { mappingCache.removeAll() }
-        if relatedCache.count  >= maxCacheEntries  { relatedCache.removeAll() }
-        if blacklistCache.count >= maxCacheEntries  { blacklistCache.removeAll() }
+        if mappingCache.count >= maxCacheEntries {
+            // Keep single-character roots when trimming instead of cold-flushing everything.
+            let rootsOnly = mappingCache.filter { Self.isSingleCharRootCacheKey($0.key) }
+            mappingCache = rootsOnly.count < maxCacheEntries ? rootsOnly : [:]
+        }
+        if relatedCache.count >= maxRelatedCacheEntries { relatedCache.removeAll(keepingCapacity: false) }
+        if englishCache.count >= maxEnglishCacheEntries { englishCache.removeAll(keepingCapacity: false) }
+        if blacklistCache.count >= maxCacheEntries { blacklistCache.removeAll(keepingCapacity: false) }
     }
 
     // MARK: - Prefetch
@@ -1230,7 +1273,6 @@ final class SearchServer {
     // CODE_LENGTH_BONUS_MULTIPLIER (mirrors Android constant = 30)
     private let codeLengthBonusMultiplier = 30
 
-    private var coderemap: [String: [String]] = [:]
     private var englishCache: [String: [Mapping]] = [:]
 
     /// Optional English-completion source injected by the keyboard layer (UITextChecker).
@@ -1246,7 +1288,6 @@ final class SearchServer {
     private var emojiCategoryPagesCache: [[Mapping]]?
     private var isEmojiCategoryPreloadInFlight = false
     private let emojiCategoryCacheLock = NSLock()
-    private var keynameCache: [String: String] = [:]
     private var lastEnglishWord: String? = nil
     private var noSuggestionsForLastEnglishWord: Bool = false
 
@@ -1259,6 +1300,9 @@ final class SearchServer {
 
     private func cacheEmojiMappings(_ mappings: [Mapping], for cacheKey: String) {
         cacheLock.lock()
+        if emojiCache.count >= maxEmojiCacheEntries {
+            emojiCache.removeAll(keepingCapacity: false)
+        }
         emojiCache[cacheKey] = mappings
         cacheLock.unlock()
     }
@@ -1285,9 +1329,7 @@ final class SearchServer {
         mappingCache.removeAll()
         relatedCache.removeAll()
         blacklistCache.removeAll()
-        coderemap.removeAll()
         englishCache.removeAll()
-        keynameCache.removeAll()
         cacheLock.unlock()
         clearEmojiCaches()
         suggestionLock.lock()
@@ -1312,8 +1354,6 @@ final class SearchServer {
         relatedCache.removeAll()
         blacklistCache.removeAll()
         englishCache.removeAll()
-        keynameCache.removeAll()
-        coderemap.removeAll()
         cacheLock.unlock()
         clearEmojiCaches()
         suggestionLock.lock()
@@ -1391,13 +1431,7 @@ final class SearchServer {
             self.mappingCache.removeValue(forKey: "\(key):210")
         }
         cacheLock.lock()
-        if let codelist = coderemap[baseKey] {
-            for entry in codelist {
-                removeKey("\(tableName):\(entry.lowercased())")
-            }
-        } else {
-            removeKey(baseKey)
-        }
+        removeKey(baseKey)
         cacheLock.unlock()
     }
 
@@ -1456,7 +1490,12 @@ final class SearchServer {
         cacheLock.lock()
         noSuggestionsForLastEnglishWord = result.isEmpty
         lastEnglishWord = word
-        if !result.isEmpty { englishCache[word] = result }
+        if !result.isEmpty {
+            if englishCache.count >= maxEnglishCacheEntries {
+                englishCache.removeAll(keepingCapacity: false)
+            }
+            englishCache[word] = result
+        }
         cacheLock.unlock()
         return result
     }

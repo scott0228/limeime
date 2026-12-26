@@ -36,7 +36,11 @@ public class ManageImController extends BaseController {
     private final SearchServer searchServer;
 
     // Executor used for asynchronous controller operations
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "lime-manage-im");
+        t.setDaemon(true);
+        return t;
+    });
     
     private ManageImView manageImView;
     private ManageRelatedView manageRelatedView;
@@ -48,6 +52,16 @@ public class ManageImController extends BaseController {
      */
     public ManageImController(SearchServer searchServer) {
         this.searchServer = searchServer;
+    }
+
+    /**
+     * Shuts down the background executor and releases view references on Activity destroy
+     * so idle threads and Fragment trees are not leaked.
+     */
+    public void shutdown() {
+        manageImView = null;
+        manageRelatedView = null;
+        executor.shutdownNow();
     }
 
 

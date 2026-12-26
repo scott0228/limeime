@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -39,6 +39,8 @@ final class SyncDatabaseConnection {
         config.defaultTransactionKind = .immediate
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA busy_timeout = \(busyTimeoutMilliseconds)")
+            try db.execute(sql: "PRAGMA cache_size = -256")
+            try db.execute(sql: "PRAGMA temp_store = FILE")
         }
         queue = try DatabaseQueue(path: databaseURL.path, configuration: config)
     }

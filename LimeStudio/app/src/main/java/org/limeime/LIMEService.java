@@ -35,6 +35,7 @@ import android.inputmethodservice.InputMethodService;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
 import android.os.RemoteException;
@@ -130,7 +131,32 @@ public class LIMEService extends InputMethodService
     private static final String IMKEYS_CONFIG = "imkeys";
     private static final String IMKEYNAMES_CONFIG = "imkeynames";
 
-    private static Thread queryThread; // queryThread for no-blocking I/O  Jeremy '15,6,1
+    private final java.util.concurrent.ExecutorService mQueryExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "lime-query");
+                t.setDaemon(true);
+                return t;
+            });
+    private volatile java.util.concurrent.Future<?> mQueryFuture;
+
+    private void cancelPendingQuery() {
+        java.util.concurrent.Future<?> f = mQueryFuture;
+        if (f != null && !f.isDone()) {
+            f.cancel(true);
+        }
+    }
+
+    private boolean isQueryRunning() {
+        java.util.concurrent.Future<?> f = mQueryFuture;
+        return f != null && !f.isDone();
+    }
+
+    private void submitQuery(Runnable task) {
+        cancelPendingQuery();
+        if (!mQueryExecutor.isShutdown()) {
+            mQueryFuture = mQueryExecutor.submit(task);
+        }
+    }
 
     static final int KEYCODE_SWITCH_TO_SYMBOL_MODE = -2;
     static final int KEYCODE_SWITCH_TO_ENGLISH_MODE = -9;
@@ -248,6 +274,7 @@ public class LIMEService extends InputMethodService
     private boolean mPersistentLanguageMode;  //Jeremy '12,5,1
     private int mShowArrowKeys; //Jeremy '12,5,22 force recreate keyboard if show arrow keys mode changes.
     private int mSplitKeyboard; //Jeremy '12,5,26 force recreate keyboard if split keyboard settings changes; 6/19 changed to int
+    private boolean mGlobeSwitchKey = true;
 
     public boolean hasMappingList = false;
 
@@ -661,12 +688,14 @@ public class LIMEService extends InputMethodService
         //Jeremy '12,5,21
         finishComposing();
 
-        // -> 26.May.2011 by Art : Update keyboard list when user click the keyboard.
-        try {
-            mKeyboardSwitcher.setKeyboardConfigList(SearchSrv.getKeyboardConfigList());
-            mKeyboardSwitcher.setImConfigKeyboardList(SearchSrv.getAllImKeyboardConfigList());
-        } catch (RemoteException e) {
-            Log.e(TAG, "Error setting keyboard/IM list in onFinishInput", e);
+        // Only populate keyboard/IM lists here if not already loaded (initOnStartInput refreshes on config change).
+        if (mKeyboardSwitcher != null && mKeyboardSwitcher.getKeyboardSize() == 0 && SearchSrv != null) {
+            try {
+                mKeyboardSwitcher.setKeyboardConfigList(SearchSrv.getKeyboardConfigList());
+                mKeyboardSwitcher.setImConfigKeyboardList(SearchSrv.getAllImKeyboardConfigList());
+            } catch (RemoteException e) {
+                Log.e(TAG, "Error setting keyboard/IM list in onFinishInput", e);
+            }
         }
 
     }
@@ -951,7 +980,8 @@ public class LIMEService extends InputMethodService
         mKeyboardSwitcher.resetKeyboards(
                 startupConfigRefreshed
                         || mShowArrowKeys != mLIMEPref.getShowArrowKeys() //Jeremy '12,5,22 recreate keyboard if the setting altered.
-                        || mSplitKeyboard != mLIMEPref.getSplitKeyboard()); //Jeremy '12,5,26 recreate keyboard if the setting altered.
+                        || mSplitKeyboard != mLIMEPref.getSplitKeyboard() //Jeremy '12,5,26 recreate keyboard if the setting altered.
+                        || mGlobeSwitchKey != mLIMEPref.getGlobeSwitchKey());
 
         loadSettings();
         mImeOptions = attribute.imeOptions;
@@ -1082,6 +1112,7 @@ public class LIMEService extends InputMethodService
         mPersistentLanguageMode = mLIMEPref.getPersistentLanguageMode();
         mShowArrowKeys = mLIMEPref.getShowArrowKeys();
         mSplitKeyboard = mLIMEPref.getSplitKeyboard();
+        mGlobeSwitchKey = mLIMEPref.getGlobeSwitchKey();
 
         disable_physical_selection = mLIMEPref.getDisablePhysicalSelkey();
 
@@ -2306,7 +2337,11 @@ public class LIMEService extends InputMethodService
             if (!(!hasPhysicalKeyPressed && hasDistinctMultitouch))
                 handleShift();
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_DONE) {// long press on options and shift
-            handleClose();
+            if (mGlobeSwitchKey) {
+                handleGlobeKeyShortPress();
+            } else {
+                handleClose();
+            }
             // Jeremy '12,5,21 process the arrow keys on soft keyboard
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_UP) {
             keyDownUp(KeyEvent.KEYCODE_DPAD_UP, hasCandidatesShown);
@@ -2317,7 +2352,11 @@ public class LIMEService extends InputMethodService
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_LEFT) {
             keyDownUp(KeyEvent.KEYCODE_DPAD_LEFT, hasCandidatesShown);
         } else if (primaryCode == LIMEKeyboardView.KEYCODE_OPTIONS) {
-            handleOptions();
+            if (mGlobeSwitchKey) {
+                showSystemInputMethodPicker();
+            } else {
+                handleOptions();
+            }
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_ONE_HAND_RESTORE) {
             // Issue #169: chevron tap restores full width by setting the integrated
             // portrait mode back to standard, persisted (spec).
@@ -2522,9 +2561,7 @@ public class LIMEService extends InputMethodService
         if (SearchSrv == null || mComposing.length() == 0) {
             return null;
         }
-        if (queryThread != null && queryThread.isAlive()) {
-            queryThread.interrupt();
-        }
+        cancelPendingQuery();
         try {
             List<Mapping> candidates = SearchSrv.getMappingByCode(mComposing.toString(),
                     !hasPhysicalKeyPressed, false);
@@ -2707,11 +2744,23 @@ public class LIMEService extends InputMethodService
         enforceEmojiKeyboardVisibility();
     }
 
+    private void releaseEmojiViews() {
+        if (mEmojiPages != null) {
+            mEmojiPages.removeAllViews();
+        }
+        mEmojiContentRendered = false;
+        mEmojiCategoryPages = null;
+        mEmojiPageCategoryIndexes.clear();
+        mEmojiCategoryPageStarts = new int[0];
+        mEmojiCategoryStartOffsets = new int[0];
+    }
+
     private void hideEmojiKeyboard() {
         mEmojiKeyboardShown = false;
         mEmojiSearchFocused = false;
         mEmojiSearchMode = false;
         clearEmojiSearchCandidates();
+        releaseEmojiViews();
         if (mEmojiKeyboardView != null) {
             mEmojiKeyboardView.setVisibility(View.GONE);
         }
@@ -2731,6 +2780,7 @@ public class LIMEService extends InputMethodService
         mEmojiSearchMode = false;
         mEmojiSearchQuery.setLength(0);
         clearEmojiSearchCandidates();
+        releaseEmojiViews();
         if (mEmojiKeyboardView != null) {
             mEmojiKeyboardView.setVisibility(View.GONE);
         }
@@ -4097,6 +4147,42 @@ public class LIMEService extends InputMethodService
     }
 
 
+    static boolean shouldFallbackToSystemImeOnGlobeTap(int activatedImCount, boolean englishOnly) {
+        return activatedImCount <= 1 && !englishOnly;
+    }
+
+    private void handleGlobeKeyShortPress() {
+        buildActivatedIMList();
+        if (shouldFallbackToSystemImeOnGlobeTap(activatedIMList.size(), mEnglishOnly)) {
+            clearComposing(false);
+            if (!switchToNextSystemInputMethod()) {
+                showSystemInputMethodPicker();
+            }
+            return;
+        }
+        switchToNextActivatedIM(true);
+    }
+
+    private void showSystemInputMethodPicker() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showInputMethodPicker();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean switchToNextSystemInputMethod() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return switchToNextInputMethod(false);
+        }
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm == null || getWindow() == null || getWindow().getWindow() == null) {
+            return false;
+        }
+        IBinder token = getWindow().getWindow().getAttributes().token;
+        return token != null && imm.switchToNextInputMethod(token, false);
+    }
+
     private void switchToNextActivatedIM(boolean forward) { // forward: true, next IM; false prev. IM
         if (DEBUG) Log.i(TAG, "switchToNextActivatedIM()");
         buildActivatedIMList();
@@ -4430,7 +4516,7 @@ public class LIMEService extends InputMethodService
 
     public boolean isComposingOrSearchingCandidates() {
         return (mComposing != null && mComposing.length() > 0)
-                || (queryThread != null && queryThread.isAlive())
+                || isQueryRunning()
                 || mEmojiSearchMode;
     }
 
@@ -4561,57 +4647,52 @@ public class LIMEService extends InputMethodService
 
             final String finalKeyString = keyString;
             final boolean finalHasPhysicalKeyPressed = hasPhysicalKeyPressed;
-            if (queryThread != null && queryThread.isAlive()) queryThread.interrupt();
-            queryThread = new Thread() {
+            submitQuery(() -> {
 
-                public void run() {
-
-                    try {
-                        if (SearchSrv != null) {
-                            list.addAll(SearchSrv.getMappingByCode(finalKeyString, !finalHasPhysicalKeyPressed, getAllRecords));
-                        } else {
-                            Log.w(TAG, "SearchSrv is null, skipping getMappingByCode");
-                        }
-                    } catch (RemoteException e) {
-                        Log.e(TAG, "Error in suggestion processing", e);
+                try {
+                    if (SearchSrv != null) {
+                        list.addAll(SearchSrv.getMappingByCode(finalKeyString, !finalHasPhysicalKeyPressed, getAllRecords));
+                    } else {
+                        Log.w(TAG, "SearchSrv is null, skipping getMappingByCode");
                     }
-                    try {
-                        sleep(THREAD_YIELD_DELAY_MS);
-                    } catch (InterruptedException e) {
-                        Log.e(TAG, "Error in suggestion processing", e);
-                        return;   // terminate thread here, since it is interrupted and more recent getMappingByCode will update the suggestions.
-                    }
-                    //Jeremy '11,6,19 EZ and ETEN use "`" as IM Keys, and also custom may use "`".
-                    if (!list.isEmpty()) {
-                        // Setup sel key display if
-                        String selkey = null;
-                        if (disable_physical_selection && finalHasPhysicalKeyPressed) {
-                            selkey = "";
-                        } else {
-                            try {
-                                if (SearchSrv != null) {
-                                    selkey = SearchSrv.getSelkey();
-                                }
-                            } catch (RemoteException e) {
-                                Log.e(TAG, "Error in suggestion processing", e);
-                            }
-                            String mixedModeSelkey = "`";
-                            if (mixedModeSelkeyUsesSpace(hasSymbolMapping, activeIM, mLIMEPref.getPhoneticKeyboardType())) {
-                                mixedModeSelkey = " ";
-                            }
-
-
-                            int selkeyOption = mLIMEPref.getSelkeyOption();
-                            if (selkeyOption == 1) selkey = mixedModeSelkey + selkey;
-                            else if (selkeyOption == 2) selkey = mixedModeSelkey + " " + selkey;
-                        }
-
+                } catch (RemoteException e) {
+                    Log.e(TAG, "Error in suggestion processing", e);
+                }
+                try {
+                    Thread.sleep(THREAD_YIELD_DELAY_MS);
+                } catch (InterruptedException e) {
+                    return;   // terminate task here, since it is cancelled and more recent getMappingByCode will update the suggestions.
+                }
+                //Jeremy '11,6,19 EZ and ETEN use "`" as IM Keys, and also custom may use "`".
+                if (!list.isEmpty()) {
+                    // Setup sel key display if
+                    String selkey = null;
+                    if (disable_physical_selection && finalHasPhysicalKeyPressed) {
+                        selkey = "";
+                    } else {
                         try {
-                            sleep(THREAD_YIELD_DELAY_MS);
-                        } catch (InterruptedException e) {
+                            if (SearchSrv != null) {
+                                selkey = SearchSrv.getSelkey();
+                            }
+                        } catch (RemoteException e) {
                             Log.e(TAG, "Error in suggestion processing", e);
-                            return;   // terminate thread here, since it is interrupted and more recent getMappingByCode will update the suggestions.
                         }
+                        String mixedModeSelkey = "`";
+                        if (mixedModeSelkeyUsesSpace(hasSymbolMapping, activeIM, mLIMEPref.getPhoneticKeyboardType())) {
+                            mixedModeSelkey = " ";
+                        }
+
+
+                        int selkeyOption = mLIMEPref.getSelkeyOption();
+                        if (selkeyOption == 1) selkey = mixedModeSelkey + selkey;
+                        else if (selkeyOption == 2) selkey = mixedModeSelkey + " " + selkey;
+                    }
+
+                    try {
+                        Thread.sleep(THREAD_YIELD_DELAY_MS);
+                    } catch (InterruptedException e) {
+                        return;   // terminate task here, since it is cancelled and more recent getMappingByCode will update the suggestions.
+                    }
 
 
                         // Emoji Control
@@ -4696,18 +4777,15 @@ public class LIMEService extends InputMethodService
                                 && !keynameString.trim().isEmpty()
                         ) {
                             try {
-                                sleep(THREAD_YIELD_DELAY_MS);
+                                Thread.sleep(THREAD_YIELD_DELAY_MS);
                             } catch (InterruptedException e) {
-                                Log.e(TAG, "Error in suggestion processing", e);
-                                // terminate thread here, since it is interrupted and more recent getMappingByCode will update the suggestions.
+                                // terminate task here, since it is cancelled and more recent getMappingByCode will update the suggestions.
                                 return;
                             }
                             mCandidateView.setComposingText(keynameString);
                         }
                     }
-                }
-            };
-            queryThread.start();
+            });
 
 
         } else
@@ -4770,80 +4848,74 @@ public class LIMEService extends InputMethodService
                         tempEnglishList.clear();
 
                         final boolean finalHasPhysicalKeyPressed = hasPhysicalKeyPressed;
-                        if (queryThread != null && queryThread.isAlive()) queryThread.interrupt();
-                        queryThread = new Thread() {
-                            public void run() {
-                                List<Mapping> suggestions = null;
-                                try {
-                                    suggestions = SearchSrv.getEnglishSuggestions(tempEnglishWord.toString());
-                                } catch (RemoteException e) {
-                                    Log.e(TAG, "Error in suggestion processing", e);
+                        submitQuery(() -> {
+                            List<Mapping> suggestions = null;
+                            try {
+                                suggestions = SearchSrv.getEnglishSuggestions(tempEnglishWord.toString());
+                            } catch (RemoteException e) {
+                                Log.e(TAG, "Error in suggestion processing", e);
+                            }
+                            try {
+                                Thread.sleep(THREAD_YIELD_DELAY_MS);
+                            } catch (InterruptedException e) {
+                                return;   // terminate task here, since it is cancelled and more recent query will update the suggestions.
+                            }
+
+                            list.addAll(buildEnglishPredictionCandidates(tempEnglishWord.toString(), suggestions));
+
+                            if (!list.isEmpty()) {
+                                // Setup sel key display if
+                                String selkey = "1234567890";
+                                if (disable_physical_selection && finalHasPhysicalKeyPressed) {
+                                    selkey = "";
                                 }
                                 try {
-                                    sleep(THREAD_YIELD_DELAY_MS);
+                                    Thread.sleep(THREAD_YIELD_DELAY_MS);
                                 } catch (InterruptedException e) {
-                                    Log.e(TAG, "Error in suggestion processing", e);
-                                    return;   // terminate thread here, since it is interrupted and more recent getMappingByCode will update the suggestions.
+                                    return;   // terminate task here, since it is cancelled and more recent query will update the suggestions.
                                 }
 
-                                list.addAll(buildEnglishPredictionCandidates(tempEnglishWord.toString(), suggestions));
 
-                                if (!list.isEmpty()) {
-                                    // Setup sel key display if
-                                    String selkey = "1234567890";
-                                    if (disable_physical_selection && finalHasPhysicalKeyPressed) {
-                                        selkey = "";
-                                    }
-                                    try {
-                                        sleep(THREAD_YIELD_DELAY_MS);
-                                    } catch (InterruptedException e) {
-                                        Log.e(TAG, "Error in suggestion processing", e);
-                                        return;   // terminate thread here, since it is interrupted and more recent getMappingByCode will update the suggestions.
-                                    }
+                                // Emoji Control
+                                // Check the Emoji parameter setting and load icons into the suggestions list
+                                int insertPosition = mLIMEPref.getEmojiDisplayPosition();
+                                if (insertPosition > 0) {
+                                    HashMap<String, String> emojiCheck = new HashMap<>();
+                                    List<Mapping> emojiList = new ArrayList<>();
 
+                                    if (!list.isEmpty()) {
 
-                                    // Emoji Control
-                                    // Check the Emoji parameter setting and load icons into the suggestions list
-                                    int insertPosition = mLIMEPref.getEmojiDisplayPosition();
-                                    if (insertPosition > 0) {
-                                        HashMap<String, String> emojiCheck = new HashMap<>();
-                                        List<Mapping> emojiList = new LinkedList<>();
+                                        List<Mapping> item1;
+                                        if (list.size() <= insertPosition) {
+                                            insertPosition = list.size();
+                                        }
 
-                                        if (!list.isEmpty()) {
-
-                                            List<Mapping> item1;
-                                            if (list.size() <= insertPosition) {
-                                                insertPosition = list.size();
-                                            }
-
-                                            item1 = SearchSrv.findEmojiForCandidate(list.get(0).getWord(), LimeDB.EmojiLocale.EN, 8);
-                                            if (!item1.isEmpty()) {
-                                                for (Mapping m : item1) {
-                                                    if (emojiCheck.get(m.getWord()) == null) {
-                                                        emojiList.add(m);
-                                                        emojiCheck.put(m.getWord(), m.getWord());
-                                                    }
+                                        item1 = SearchSrv.findEmojiForCandidate(list.get(0).getWord(), LimeDB.EmojiLocale.EN, 8);
+                                        if (!item1.isEmpty()) {
+                                            for (Mapping m : item1) {
+                                                if (emojiCheck.get(m.getWord()) == null) {
+                                                    emojiList.add(m);
+                                                    emojiCheck.put(m.getWord(), m.getWord());
                                                 }
                                             }
-
-                                            insertNewEmoji(list, emojiList, insertPosition);
                                         }
+
+                                        insertNewEmoji(list, emojiList, insertPosition);
                                     }
-
-
-                                    //Log.i("EMOJIbefore:", tempEnglishList.size() + "");
-                                    tempEnglishList.addAll(list);
-                                    setEnglishPredictionSuggestions(list, finalHasPhysicalKeyPressed, selkey);
-
-                                    //Log.i("EMOJIafter:", tempEnglishList.size() + "");
-
-                                } else {
-                                    //Jeremy '11,8,14
-                                    clearSuggestions();
                                 }
+
+
+                                //Log.i("EMOJIbefore:", tempEnglishList.size() + "");
+                                tempEnglishList.addAll(list);
+                                setEnglishPredictionSuggestions(list, finalHasPhysicalKeyPressed, selkey);
+
+                                //Log.i("EMOJIafter:", tempEnglishList.size() + "");
+
+                            } else {
+                                //Jeremy '11,8,14
+                                clearSuggestions();
                             }
-                        };
-                        queryThread.start();
+                        });
                     }
 
                 }
@@ -4874,47 +4946,42 @@ public class LIMEService extends InputMethodService
                 && !relatedCandidate.getWord().isEmpty()) {
 
             final boolean finalHasPhysicalKeyPressed = hasPhysicalKeyPressed;
-            if (queryThread != null && queryThread.isAlive()) queryThread.interrupt();
-            queryThread = new Thread() {
-                public void run() {
+            submitQuery(() -> {
 
-                    LinkedList<Mapping> list = new LinkedList<>();
-                    //Jeremy '11,8,9 Insert completion suggestions from application
-                    //in front of related dictionary list in full-screen mode
-                    if (mCompletionOn) {
-                        list.addAll(buildCompletionList());
+                List<Mapping> list = new ArrayList<>();
+                //Jeremy '11,8,9 Insert completion suggestions from application
+                //in front of related dictionary list in full-screen mode
+                if (mCompletionOn) {
+                    list.addAll(buildCompletionList());
+                }
+
+
+                if (hasMappingList) {
+                    try {
+                        if (!relatedCandidate.isEmojiRecord() && !relatedCandidate.isChinesePunctuationSymbolRecord()) {
+                            list.addAll(SearchSrv.getRelatedByWord(relatedCandidate.getWord(), getAllRecords));
+                        }
+                    } catch (RemoteException e) {
+                        Log.e(TAG, "Error in suggestion processing", e);
                     }
 
+                    if (!list.isEmpty()) {
 
-                    if (hasMappingList) {
-                        if (queryThread != null && queryThread.isAlive()) queryThread.interrupt();
-                        try {
-                            if (!relatedCandidate.isEmojiRecord() && !relatedCandidate.isChinesePunctuationSymbolRecord()) {
-                                list.addAll(SearchSrv.getRelatedByWord(relatedCandidate.getWord(), getAllRecords));
-                            }
-                        } catch (RemoteException e) {
-                            Log.e(TAG, "Error in suggestion processing", e);
+
+                        // Setup sel key display if
+                        String selkey = "1234567890";
+                        if (disable_physical_selection && finalHasPhysicalKeyPressed) {
+                            selkey = "";
                         }
 
-                        if (!list.isEmpty()) {
-
-
-                            // Setup sel key display if
-                            String selkey = "1234567890";
-                            if (disable_physical_selection && finalHasPhysicalKeyPressed) {
-                                selkey = "";
-                            }
-
-                            setSuggestions(list, finalHasPhysicalKeyPressed && !isFullscreenMode(), selkey);
-                        } else {
-                            committedCandidate = null;
-                            //Jermy '11,8,14
-                            clearSuggestions();
-                        }
+                        setSuggestions(list, finalHasPhysicalKeyPressed && !isFullscreenMode(), selkey);
+                    } else {
+                        committedCandidate = null;
+                        //Jermy '11,8,14
+                        clearSuggestions();
                     }
                 }
-            };
-            queryThread.start();
+            });
         }
 
     }
@@ -6358,15 +6425,72 @@ public class LIMEService extends InputMethodService
 
         // Stop monitoring IME changes when service is destroyed
         stopMonitoringIMEChanges();
+        unregisterVoiceInputReceiver();
+        cancelPendingQuery();
+        mQueryExecutor.shutdownNow();
+        mCandidateViewHandler.removeCallbacksAndMessages(null);
+        releaseEmojiViews();
+        if (mInputView != null) {
+            mInputView.closing();
+        }
         if (mDictationController != null) {
             mDictationController.destroy();
             mDictationController = null;
         }
+        mAppliedNavigationBarWindow = null;
 
         //jeremy 12,4,21 need to check again---
         //clearComposing(true); see no need to do this '12,4,21
         super.onDestroy();
 
+    }
+
+    @Override
+    public void onWindowHidden() {
+        super.onWindowHidden();
+        releaseIdleResources(false);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_MODERATE || level == TRIM_MEMORY_RUNNING_CRITICAL) {
+            releaseIdleResources(true);
+            if (mKeyboardSwitcher != null) {
+                mKeyboardSwitcher.trimKeyboards();
+            }
+        } else if (level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_LOW) {
+            releaseIdleResources(false);
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        releaseIdleResources(true);
+        if (mKeyboardSwitcher != null) {
+            mKeyboardSwitcher.trimKeyboards();
+        }
+    }
+
+    /**
+     * Reclaims heavy offscreen bitmaps, emoji views, idle speech recognizer bindings,
+     * and trims runtime + SQLite caches when hidden or under memory pressure.
+     */
+    private void releaseIdleResources(boolean aggressive) {
+        if (mInputView != null && (aggressive || !isInputViewShown())) {
+            mInputView.releaseBuffers();
+        }
+        if (!mEmojiKeyboardShown || aggressive) {
+            releaseEmojiViews();
+        }
+        if (mDictationController != null && !mDictationController.isActive()) {
+            mDictationController.destroy();
+        }
+        if (SearchSrv != null) {
+            SearchSrv.trimMemory(aggressive);
+        }
     }
 
     /*
