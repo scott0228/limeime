@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -1743,15 +1743,24 @@ final class DBServer {
         datasource?.deleteRecord(table, whereClause, whereArgs) ?? 0
     }
 
+    /// Ask the open LimeDB connection to release cached SQLite pages and idle auxiliary DBs.
+    func releaseMemory() {
+        database.current()?.releaseMemory()
+    }
+
     // MARK: - SearchServer factory
 
     /// Returns a SearchServer backed by the process-local SharedDatabase owner.
     /// The provider re-reads the current LimeDB on every query, so a Settings-side
-    /// close/reopen can replace the queue without rebuilding SearchServer.
+    /// close/reopen can replace the queue without rebuilding SearchServer or pinning the old LimeDB.
     func makeSearchServer() -> SearchServer? {
-        guard let initialDatasource = datasource else { return nil }
+        guard datasource != nil else { return nil }
         let database = self.database
-        return SearchServer(dbProvider: { database.current() ?? initialDatasource })
+        return SearchServer(dbProvider: { [weak self] in
+            if let current = database.current() { return current }
+            if let reopened = self?.datasource { return reopened }
+            fatalError("[DBServer] LimeDB unavailable")
+        })
     }
 
     // MARK: - Keyboard Runtime Bootstrap
@@ -1775,7 +1784,7 @@ final class DBServer {
 
         if forceReopen { reopenDatabaseFromDisk() }
 
-        guard let ds = datasource else { throw DBServerError.datasourceUnavailable }
+        guard datasource != nil else { throw DBServerError.datasourceUnavailable }
         // No phonetic auto-seed: aligning with Android, the bundled default DB ships
         // empty IM tables and no phonetic side-file. Restore-to-default => empty IM list.
         importRelatedIfNeeded()
@@ -1808,7 +1817,11 @@ final class DBServer {
             ?? "phonetic"
         let initialIM = firstNick.isEmpty ? "phonetic" : firstNick
         let database = self.database
-        let searchServer = SearchServer(dbProvider: { database.current() ?? ds })
+        let searchServer = SearchServer(dbProvider: { [weak self] in
+            if let current = database.current() { return current }
+            if let reopened = self?.datasource { return reopened }
+            fatalError("[DBServer] LimeDB unavailable")
+        })
         let capabilities = searchServer.detectIMCapabilities(tableName: initialIM)
         searchServer.setTableName(initialIM,
                                   hasNumberMapping: capabilities.hasNumber,

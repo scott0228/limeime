@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -123,8 +123,8 @@ final class TableSyncEngine {
     }
 
     private func applyColdChanges(hasFullAccess: Bool) throws -> Bool {
-        let rebuiltHot = try ensureHotDatabaseUsable(hasFullAccess: hasFullAccess)
-        guard try hotDatabaseState() == .usable else { return false }
+        let (usable, rebuiltHot) = try ensureHotDatabaseUsable(hasFullAccess: hasFullAccess)
+        guard usable else { return false }
 
         let coldSnapshotURL = SyncPaths.coldDB(appGroupBaseURL)
         guard FileManager.default.fileExists(atPath: coldSnapshotURL.path) else {
@@ -204,9 +204,14 @@ final class TableSyncEngine {
         }
     }
 
-    private func ensureHotDatabaseUsable(hasFullAccess: Bool) throws -> Bool {
-        guard try hotDatabaseState() != .usable, hasFullAccess else { return false }
-        return try rebuildHotFromLiveCold()
+    private func ensureHotDatabaseUsable(hasFullAccess: Bool) throws -> (usable: Bool, rebuilt: Bool) {
+        if try hotDatabaseState() == .usable {
+            return (true, false)
+        }
+        guard hasFullAccess else { return (false, false) }
+        let rebuilt = try rebuildHotFromLiveCold()
+        let usable = rebuilt ? (try hotDatabaseState() == .usable) : false
+        return (usable, rebuilt)
     }
 
     private enum HotDatabaseState {
@@ -243,6 +248,7 @@ final class TableSyncEngine {
             try liveConnection.writeWithoutTransaction { db in
                 try db.execute(sql: "VACUUM INTO ?", arguments: [tempURL.path])
             }
+            try? liveConnection.close()
 
             let capturedEpoch: String?
             let capturedGeneration: Int

@@ -36,6 +36,7 @@ import org.limeime.data.Keyboard;
 import org.limeime.data.Mapping;
 import org.limeime.data.Record;
 import org.limeime.data.Related;
+import org.limeime.global.BoundedLruCache;
 import org.limeime.global.LIME;
 import org.limeime.global.LIMEPreferenceManager;
 import org.limeime.global.LIMEUtilities;
@@ -54,6 +55,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Stack;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * SearchServer is the central engine for handling input method queries and candidate suggestions.
@@ -190,18 +193,33 @@ public class SearchServer {
     //Jeremy '11,6,6
     private final Map<String, String> selKeyMap = new ConcurrentHashMap<>();
 
-    private static ConcurrentHashMap<String, List<Mapping>> cache = null;
-    private static ConcurrentHashMap<String, List<Mapping>> engcache = null;
-    private static ConcurrentHashMap<String, List<Mapping>> emojicache = null;
+    // Balanced-mode cache bounds: keep hot typing instant while capping steady-state RAM (~1–1.5 MB).
+    private static final int MAX_MAPPING_CACHE_ITEMS = 4000;
+    private static final int MAX_ENG_CACHE_ENTRIES = 128;
+    private static final int MAX_EMOJI_CACHE_ENTRIES = 64;
+    private static final int MAX_RELATED_CACHE_ENTRIES = 128;
+    private static final int MAX_KEYNAME_CACHE_ENTRIES = 256;
+    private static final int MAX_CODEREMAP_CACHE_ENTRIES = 128;
+
+    private static final ExecutorService LEARNING_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "lime-learning");
+        t.setDaemon(true);
+        t.setPriority(Thread.NORM_PRIORITY - 1);
+        return t;
+    });
+
+    private static BoundedLruCache<String, List<Mapping>> cache = null;
+    private static BoundedLruCache<String, List<Mapping>> engcache = null;
+    private static BoundedLruCache<String, List<Mapping>> emojicache = null;
     // Related-phrase cache (closes the 2015 TODO), keyed "I|word" / "F|word" per
     // two-stage fetch; invalidated on related learning — mirrors iOS relatedCache.
-    private static ConcurrentHashMap<String, List<Mapping>> relatedcache = null;
+    private static BoundedLruCache<String, List<Mapping>> relatedcache = null;
     private static List<List<String>> emojiCategoryPagesCache = null;
-    private static ConcurrentHashMap<String, String> keynamecache = null;
+    private static BoundedLruCache<String, String> keynamecache = null;
     /**
      * Store the mapping of typing code and mapped code from getMappingByCode on db  Jeremy '12,6,5
      */
-    private static ConcurrentHashMap<String, List<String>> coderemapcache = null;
+    private static BoundedLruCache<String, List<String>> coderemapcache = null;
 
     private final Context mContext;
 
@@ -215,15 +233,17 @@ public class SearchServer {
      */
     public SearchServer(Context context) {
 
-
-        this.mContext = context;
+        Context appContext = context != null ? context.getApplicationContext() : null;
+        // Preserve LIMEService reference for reverse-lookup UI callback; use app context for Activities to avoid leaks.
+        this.mContext = (context instanceof LIMEService || appContext == null) ? context : appContext;
 
         // Handle null context gracefully (e.g., in tests) by using a dummy context
         // This prevents NullPointerException during object construction
-        if (mContext != null) {
-            mLIMEPref = new LIMEPreferenceManager(mContext.getApplicationContext());
+        if (this.mContext != null) {
+            Context dbContext = appContext != null ? appContext : this.mContext;
+            mLIMEPref = new LIMEPreferenceManager(dbContext);
             if (dbadapter == null) {
-                dbadapter = new LimeDB(mContext);
+                dbadapter = new LimeDB(dbContext);
             } else {
                 dbadapter.openDBConnection(false);
             }
@@ -232,12 +252,52 @@ public class SearchServer {
             // This allows the object to be constructed without crashing
             mLIMEPref = null; // Will be handled by null checks in methods that use it
         }
-        initialCache();
-        if (dbadapter != null) {
-            preloadEmojiCategoryPages();
+        ensureCachesInitialized();
+    }
+
+    private void ensureCachesInitialized() {
+        synchronized (CACHE_LOCK) {
+            if (cache == null) {
+                cache = new BoundedLruCache<>(MAX_MAPPING_CACHE_ITEMS, list -> list == null ? 1 : Math.max(1, list.size()));
+            }
         }
+        if (engcache == null) engcache = new BoundedLruCache<>(MAX_ENG_CACHE_ENTRIES);
+        if (emojicache == null) emojicache = new BoundedLruCache<>(MAX_EMOJI_CACHE_ENTRIES);
+        if (relatedcache == null) relatedcache = new BoundedLruCache<>(MAX_RELATED_CACHE_ENTRIES);
+        if (keynamecache == null) keynamecache = new BoundedLruCache<>(MAX_KEYNAME_CACHE_ENTRIES);
+        if (coderemapcache == null) coderemapcache = new BoundedLruCache<>(MAX_CODEREMAP_CACHE_ENTRIES);
+        if (suggestionLoL == null) suggestionLoL = new ArrayList<>();
+        if (bestSuggestionStack == null) bestSuggestionStack = new Stack<>();
+    }
 
-
+    /**
+     * Releases or trims runtime caches and SQLite memory when the IME hides or under memory pressure.
+     */
+    public void trimMemory(boolean aggressive) {
+        emojiCategoryPagesCache = null;
+        if (aggressive) {
+            synchronized (CACHE_LOCK) {
+                cacheGeneration++;
+                if (cache != null) cache.clear();
+            }
+            if (engcache != null) engcache.clear();
+            if (emojicache != null) emojicache.clear();
+            if (relatedcache != null) relatedcache.clear();
+            if (keynamecache != null) keynamecache.clear();
+            if (coderemapcache != null) coderemapcache.clear();
+        } else {
+            synchronized (CACHE_LOCK) {
+                if (cache != null) cache.trimToSize(MAX_MAPPING_CACHE_ITEMS / 2);
+            }
+            if (engcache != null) engcache.trimToSize(32);
+            if (emojicache != null) emojicache.trimToSize(16);
+            if (relatedcache != null) relatedcache.trimToSize(32);
+            if (keynamecache != null) keynamecache.trimToSize(64);
+            if (coderemapcache != null) coderemapcache.trimToSize(32);
+        }
+        if (dbadapter != null) {
+            dbadapter.releaseMemory(aggressive);
+        }
     }
 
     /**
@@ -380,14 +440,13 @@ public class SearchServer {
      */
     public List<Mapping> getRelatedByWord(String word, boolean getAllRecords) throws RemoteException {
         if (relatedcache == null)
-            relatedcache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+            relatedcache = new BoundedLruCache<>(MAX_RELATED_CACHE_ENTRIES);
         String cachedKey = (getAllRecords ? "F|" : "I|") + word;
         List<Mapping> cached = relatedcache.get(cachedKey);
         if (cached != null) return cached;
 
         List<Mapping> result = dbadapter.getRelatedPhrase(word, getAllRecords);
         if (result != null) {
-            if (relatedcache.size() >= LIME.SEARCHSRV_RESET_CACHE_SIZE) relatedcache.clear();
             relatedcache.put(cachedKey, result);
         }
         return result;
@@ -483,7 +542,7 @@ public class SearchServer {
         String layout = table.equals(LIME.DB_TABLE_PHONETIC) ? pref.getPhoneticKeyboardType() : "";
         synchronized (CACHE_LOCK) {
             cacheGeneration++;
-            for (String key : cache.keySet()) {
+            for (String key : cache.keySnapshot()) {
                 String[] parts = key.split("\\|", 4);
                 if (parts.length < 4 || !parts[0].equals(table)) continue;
                 if (parts[3].length() == 1 && canRemap && parts[2].equals(layout)) {
@@ -1005,7 +1064,7 @@ public class SearchServer {
     public List<Mapping> emojiConvert(String code, int type){
         if(code != null){
             if(emojicache == null){
-                emojicache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+                emojicache = new BoundedLruCache<>(MAX_EMOJI_CACHE_ENTRIES);
             }
             String cacheKey = type + ":" + code;
             List<Mapping> results = emojicache.get(cacheKey);
@@ -1021,7 +1080,7 @@ public class SearchServer {
     public List<Mapping> findEmojiForCandidate(String code, LimeDB.EmojiLocale locale, int limit) {
         if (code != null) {
             if (emojicache == null) {
-                emojicache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+                emojicache = new BoundedLruCache<>(MAX_EMOJI_CACHE_ENTRIES);
             }
             String cacheKey = "v2:" + locale.name() + ":" + code + ":" + limit;
             List<Mapping> results = emojicache.get(cacheKey);
@@ -1037,7 +1096,7 @@ public class SearchServer {
     public List<Mapping> searchEmoji(String query, LimeDB.EmojiLocale locale, int limit) {
         if (query != null) {
             if (emojicache == null) {
-                emojicache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+                emojicache = new BoundedLruCache<>(MAX_EMOJI_CACHE_ENTRIES);
             }
             String cacheKey = "search:" + locale.name() + ":" + query + ":" + limit;
             List<Mapping> results = emojicache.get(cacheKey);
@@ -1052,7 +1111,7 @@ public class SearchServer {
 
     public List<Mapping> loadRecentEmoji(int limit) {
         if (emojicache == null) {
-            emojicache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+            emojicache = new BoundedLruCache<>(MAX_EMOJI_CACHE_ENTRIES);
         }
         String cacheKey = "recent:" + limit;
         List<Mapping> results = emojicache.get(cacheKey);
@@ -1596,17 +1655,17 @@ public class SearchServer {
         synchronized (CACHE_LOCK) {
             // A query that started before the reset must not store its old rows in the new cache.
             cacheGeneration++;
-            cache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+            cache = new BoundedLruCache<>(MAX_MAPPING_CACHE_ITEMS, list -> list == null ? 1 : Math.max(1, list.size()));
         }
-        engcache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
-        emojicache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
-        relatedcache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+        engcache = new BoundedLruCache<>(MAX_ENG_CACHE_ENTRIES);
+        emojicache = new BoundedLruCache<>(MAX_EMOJI_CACHE_ENTRIES);
+        relatedcache = new BoundedLruCache<>(MAX_RELATED_CACHE_ENTRIES);
         emojiCategoryPagesCache = null;
-        keynamecache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
-        coderemapcache = new ConcurrentHashMap<>(LIME.SEARCHSRV_RESET_CACHE_SIZE);
+        keynamecache = new BoundedLruCache<>(MAX_KEYNAME_CACHE_ENTRIES);
+        coderemapcache = new BoundedLruCache<>(MAX_CODEREMAP_CACHE_ENTRIES);
 
         //  initial exact match stack here
-        suggestionLoL = new LinkedList<>();
+        suggestionLoL = new ArrayList<>();
         bestSuggestionStack = new Stack<>();
 
     }
@@ -1698,16 +1757,23 @@ public class SearchServer {
 
         List<Mapping> scores;
         synchronized (scorelist) {
-            scores = new ArrayList<>(scorelist);
-            scorelist.clear();
+            if (scorelist.isEmpty()) {
+                scores = Collections.emptyList();
+            } else {
+                scores = new ArrayList<>(scorelist);
+                scorelist.clear();
+            }
         }
         ArrayList<List<Mapping>> phrases = takeFinishedPhrases();
+        if (scores.isEmpty() && phrases.isEmpty()) {
+            return;
+        }
         // The user can switch the table before the worker runs.
         final String table = tablename;
-        new Thread(() -> {
+        LEARNING_EXECUTOR.execute(() -> {
             phrases.addAll(learnRelatedPhrase(scores));
             learnLDPhrase(phrases, table);
-        }).start();
+        });
     }
 
     private static ArrayList<List<Mapping>> takeFinishedPhrases() {
@@ -1727,7 +1793,7 @@ public class SearchServer {
             LDPhraseList = null;
         }
         ArrayList<List<Mapping>> phrases = takeFinishedPhrases();
-        if (!phrases.isEmpty()) new Thread(() -> learnLDPhrase(phrases, table)).start();
+        if (!phrases.isEmpty()) LEARNING_EXECUTOR.execute(() -> learnLDPhrase(phrases, table));
     }
 
     /**
@@ -1928,12 +1994,7 @@ public class SearchServer {
                 scorelist.add(updateMappingTemp);
             }
             final String table = tablename;
-            Thread UpdatingThread = new Thread() {
-                public void run() {
-                    updateScoreCache(updateMappingTemp, table);
-                }
-            };
-            UpdatingThread.start();
+            LEARNING_EXECUTOR.execute(() -> updateScoreCache(updateMappingTemp, table));
         }
     }
 
@@ -1951,11 +2012,11 @@ public class SearchServer {
 
         synchronized (LD_LOCK) {
             if (LDPhraseListArray == null) LDPhraseListArray = new ArrayList<>();
-            if (LDPhraseList == null) LDPhraseList = new LinkedList<>();
+            if (LDPhraseList == null) LDPhraseList = new ArrayList<>();
             if (mapping != null) LDPhraseList.add(mapping);
             if (ending) {
                 if (LDPhraseList.size() > 1) LDPhraseListArray.add(LDPhraseList);
-                LDPhraseList = new LinkedList<>();
+                LDPhraseList = new ArrayList<>();
             }
         }
     }
@@ -1983,7 +2044,7 @@ public class SearchServer {
 
 
     /**
-     * Clears all runtime caches (mappings, english, emoji, key names).
+     * Clears all runtime caches (mappings, english, emoji, related, key names).
      * <p>
      * The picks of the present input are no cache: they exist only in {@link #scorelist} until {@link #postFinishInput}
      * learns them. LIME and its settings make a SearchServer of their own in the process of the keyboard, also while the
@@ -2000,6 +2061,9 @@ public class SearchServer {
         }
         if (emojicache != null) {
             emojicache.clear();
+        }
+        if (relatedcache != null) {
+            relatedcache.clear();
         }
         if (keynamecache != null) {
             keynamecache.clear();
@@ -2028,7 +2092,7 @@ public class SearchServer {
             Log.i(TAG,"getEnglishSuggestions()");
         }
 
-        List<Mapping> result = new LinkedList<>();
+        List<Mapping> result = new ArrayList<>();
 
         //Jeremy '15,7,16 return zero result if last query returns no result
         if(!( word.length()>1 &&lastEnglishWord!=null &&word.startsWith(lastEnglishWord) && noSuggestionsForLastEnglishWord  ) ) {

@@ -40,9 +40,32 @@ final class LimeDatabaseFile {
 
     /** Opens a file so that Android does not delete it if it is damaged. */
     static SQLiteDatabase open(File file) {
-        return SQLiteDatabase.openDatabase(file.getPath(), null,
+        SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), null,
                 SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                 damaged -> Log.e(TAG, "Damaged database: " + damaged.getPath()));
+        applyMemoryPragmas(db, -1024);
+        return db;
+    }
+
+    /** Caps SQLite page cache and keeps temporary B-trees on disk to minimize resident native RAM. */
+    static void applyMemoryPragmas(SQLiteDatabase db, int cacheSizeKibNegative) {
+        if (db == null || !db.isOpen()) return;
+        try {
+            db.execSQL("PRAGMA cache_size = " + cacheSizeKibNegative);
+            db.execSQL("PRAGMA temp_store = FILE");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to apply SQLite memory pragmas", e);
+        }
+    }
+
+    /** Asks SQLite to free cached pages and unused native heap for this connection. */
+    static void shrinkMemory(SQLiteDatabase db) {
+        if (db == null || !db.isOpen()) return;
+        try {
+            db.execSQL("PRAGMA shrink_memory");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "PRAGMA shrink_memory failed", e);
+        }
     }
 
     /**

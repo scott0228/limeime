@@ -148,9 +148,22 @@ public class LIMEKeyboardSwitcher {
 		mThemedContext = themedContext;
 
         mLIMEPref = new LIMEPreferenceManager(service);
-        mKeyboards = new HashMap<>();
+        mKeyboards = new java.util.LinkedHashMap<KeyboardId, LIMEKeyboard>(12, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<KeyboardId, LIMEKeyboard> eldest) {
+                return size() > 8;
+            }
+        };
         
         mKeySizeScale = mLIMEPref.getFontSize();
+    }
+
+    /**
+     * Releases cached keyboard layouts that are not currently active on screen.
+     */
+    public void trimKeyboards() {
+        LIMEBaseKeyboard active = mInputView != null ? mInputView.getKeyboard() : null;
+        mKeyboards.entrySet().removeIf(entry -> entry.getValue() != active);
     }
 
 	public void setThemedContext(Context context){
@@ -638,14 +651,11 @@ public class LIMEKeyboardSwitcher {
 
 	       // mCurrentId = kid;
 	        mCurrentXmlId = kid.mXml; // SPLIT_ONE_HAND_KB
-	        mInputView.setKeyboard(keyboard);
-
 			assert keyboard != null;
 			keyboard.setShiftLocked(keyboard.isShiftLocked());
 	        keyboard.setShifted(mIsShifted);
-	        mInputView.setKeyboard(mInputView.getKeyboard()); //instead of invalidateAllKeys();
-	        
 	        keyboard.setImeOptions(mThemedContext.getResources(), mMode, imeOptions);
+	        mInputView.setKeyboard(keyboard);
     	}
     }
  
@@ -775,10 +785,9 @@ public class LIMEKeyboardSwitcher {
         LIMEKeyboard keyboard = getKeyboard(kid);
         if (keyboard == null) return;
         mCurrentXmlId = kid.mXml; // SPLIT_ONE_HAND_KB
-        mInputView.setKeyboard(keyboard);
         keyboard.setShifted(false);
-        mInputView.setKeyboard(mInputView.getKeyboard());
         keyboard.setImeOptions(mThemedContext.getResources(), mMode, mImeOptions);
+        mInputView.setKeyboard(keyboard);
     }
 
     // feat#124: idempotently switch to the English text layout regardless of current state

@@ -633,5 +633,12 @@ public class LIMESettings extends AppCompatActivity implements LIMESettingsView 
         }
     }
 
+    @Override
+    protected void onDestroy() {
+        if (manageImController != null) {
+            manageImController.shutdown();
+        }
+        super.onDestroy();
+    }
 
 }

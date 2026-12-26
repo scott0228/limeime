@@ -105,7 +105,7 @@ public class CandidateView extends View implements View.OnClickListener {
     //Composing view
     private TextView mComposingTextView;
     private TextView mComposingPopupTextView;
-    private static PopupWindow mComposingTextPopup;
+    private PopupWindow mComposingTextPopup;
 
     //private String mComposingText = "";
 
@@ -152,6 +152,7 @@ public class CandidateView extends View implements View.OnClickListener {
 
     protected Paint mCandidatePaint;
     protected Paint mSelKeyPaint;
+    private Paint mTransparentBgPaint;
 
 
 
@@ -596,7 +597,16 @@ public class CandidateView extends View implements View.OnClickListener {
         if (mTotalWidth > mScreenWidth || isEmpty()) candiWidth -= mExpandButtonWidth;
         if (DEBUG)
             Log.i(TAG, "resetWidth() candiWidth:" + candiWidth);
-        this.setLayoutParams(new LinearLayout.LayoutParams(candiWidth, mHeight));
+        ViewGroup.LayoutParams existing = this.getLayoutParams();
+        if (existing instanceof LinearLayout.LayoutParams) {
+            if (existing.width != candiWidth || existing.height != mHeight) {
+                existing.width = candiWidth;
+                existing.height = mHeight;
+                this.setLayoutParams(existing);
+            }
+        } else {
+            this.setLayoutParams(new LinearLayout.LayoutParams(candiWidth, mHeight));
+        }
         requestLayout();
     }
 
@@ -1526,13 +1536,7 @@ public class CandidateView extends View implements View.OnClickListener {
             }
             if(mTransparentCandidateView){
                 canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-
-                Paint backgroundPaint = new Paint();
-                backgroundPaint.setColor(ContextCompat.getColor(mContext, R.color.third_background_light));
-                backgroundPaint.setAlpha(33);
-                backgroundPaint.setStyle(Paint.Style.FILL);
-
-                canvas.drawRect(0.5f, bgPadding.top, mScreenWidth, height, backgroundPaint);
+                canvas.drawRect(0.5f, bgPadding.top, mScreenWidth, height, getTransparentBgPaint());
             }
 
 
@@ -2087,19 +2091,23 @@ public class CandidateView extends View implements View.OnClickListener {
 
         if(mTransparentCandidateView){
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-
-            Paint backgroundPaint = new Paint();
-            backgroundPaint.setColor(ContextCompat.getColor(mContext, R.color.third_background_light));
-            backgroundPaint.setAlpha(33);
-            backgroundPaint.setStyle(Paint.Style.FILL);
-
-            canvas.drawRect(0.5f, bgPadding.top, mScreenWidth, mHeight, backgroundPaint);
+            canvas.drawRect(0.5f, bgPadding.top, mScreenWidth, mHeight, getTransparentBgPaint());
         }
 
         mCandidatePaint.setColor(mColorNormalText);
         int textBaseLine = (int) (((mHeight - mCandidatePaint.getTextSize()) / 2) - mCandidatePaint.ascent());
         canvas.drawText(displayText, mWordX[0] + X_GAP, textBaseLine, mCandidatePaint);
         mCandidatePaint.setFakeBoldText(false);
+    }
+
+    private Paint getTransparentBgPaint() {
+        if (mTransparentBgPaint == null) {
+            mTransparentBgPaint = new Paint();
+            mTransparentBgPaint.setColor(ContextCompat.getColor(mContext, R.color.third_background_light));
+            mTransparentBgPaint.setAlpha(33);
+            mTransparentBgPaint.setStyle(Paint.Style.FILL);
+        }
+        return mTransparentBgPaint;
     }
 
     public boolean takeSelectedSuggestion(boolean vibrateSound) {
@@ -2137,10 +2145,18 @@ public class CandidateView extends View implements View.OnClickListener {
     @Override
     public void onDetachedFromWindow() {
         if (DEBUG) Log.i(TAG, "onDetachedFromWindow() ");
-        mHandler.cancelCandidatePopupShow();
+        mHandler.removeCallbacksAndMessages(null);
         super.onDetachedFromWindow();
-        hideComposing();
-        hideCandidatePopup();
+        if (mComposingTextPopup != null && mComposingTextPopup.isShowing()) {
+            mComposingTextPopup.dismiss();
+        }
+        if (mCandidatePopupWindow != null && mCandidatePopupWindow.isShowing()) {
+            mCandidatePopupWindow.dismiss();
+        }
+        if (mLimeToastPopup != null && mLimeToastPopup.isShowing()) {
+            mLimeToastPopup.dismiss();
+        }
+        candidateExpanded = false;
     }
 
     @Override

@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -387,6 +387,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var lastHapticAt: CFTimeInterval = 0
     private let minHapticInterval: CFTimeInterval = 0.025   // 40 Hz ceiling
 
+    /// Release transient audio/haptic/touch caches when keyboard hides or under memory pressure.
+    func releaseIdleResources() {
+        stopRepeating()
+        for timer in ownerLongPressTimers.values {
+            timer.invalidate()
+        }
+        ownerLongPressTimers.removeAll()
+        keyClickPlayer?.stop()
+        keyClickPlayer = nil
+        hapticGenerator = nil
+        plainTouchContexts.removeAll()
+    }
+
     private func ensureHapticGenerator() {
         if hapticGenerator == nil { rebuildHapticGenerator() }
     }
@@ -488,7 +501,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             rowViews.removeAll()
             globeButton = nil
             keyboardDoneButton = nil
+            shiftKeyButtons.removeAll()
             buildKeys()
+            updateShiftKeyIcon()
         }
     }
 
@@ -1784,6 +1799,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             duration = nil
         }
         guard let duration else { return }
+        ownerLongPressTimers[touchID]?.invalidate()
         ownerLongPressTimers[touchID] = Timer.scheduledTimer(withTimeInterval: duration,
                                                              repeats: false) { [weak self] _ in
             self?.fireOwnerLongPress(touchID: touchID)
@@ -2309,6 +2325,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func startRepeating() {
+        repeatTimer?.invalidate()
         repeatTimer = Timer.scheduledTimer(withTimeInterval: LayoutMetrics.Gesture.repeatInterval,
                                            repeats: true) { [weak self] _ in
             guard let self, let keyDef = self.repeatKeyDef else { return }
@@ -2420,12 +2437,13 @@ fileprivate final class KeyTouchLayer: UIView {
         isAccessibilityElement = false
         isMultipleTouchEnabled = true
         isOpaque = false
-        contentMode = .redraw
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override func draw(_ rect: CGRect) {}
+    // Note: intentionally no draw(_:) override. An empty draw(_:) forces CALayer to allocate
+    // a full-keyboard RGBA CABackingStore (4–8 MB dirty GPU memory across touch layers).
+    // Solid CALayer.backgroundColor receives touches with zero backing store allocation.
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled, bounds.contains(point) else {
@@ -2479,6 +2497,16 @@ private class KeyButton: UIButton {
         super.init(frame: .zero)
     }
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if layer.shadowOpacity > 0, !bounds.isEmpty {
+            layer.shadowPath = UIBezierPath(
+                roundedRect: bounds,
+                cornerRadius: layer.cornerRadius
+            ).cgPath
+        }
+    }
 
     override func accessibilityActivate() -> Bool {
         if isUserInteractionEnabled {

@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -75,6 +75,10 @@ final class PopupKeyboardView: UIView {
                 let kw  = keyWidth(for: kd)
                 let btn = makeKeyButton(kd, row: ri, col: ki)
                 btn.frame = CGRect(x: xOff, y: yOff, width: kw, height: baseKeySize.height)
+                btn.layer.shadowPath = UIBezierPath(
+                    roundedRect: btn.bounds,
+                    cornerRadius: LayoutMetrics.PopupKeyboard.keyCornerRadius
+                ).cgPath
                 addSubview(btn)
                 xOff += kw + spacing
             }
@@ -87,6 +91,10 @@ final class PopupKeyboardView: UIView {
         let nRows  = CGFloat(layout.rows.count)
         let totalH = vPad + nRows * baseKeySize.height + max(0, nRows - 1) * spacing + vPad
         frame.size = CGSize(width: totalW, height: totalH)
+        layer.shadowPath = UIBezierPath(
+            roundedRect: bounds,
+            cornerRadius: LayoutMetrics.PopupKeyboard.panelCornerRadius
+        ).cgPath
     }
 
     private func keyWidth(for kd: KeyDef) -> CGFloat {

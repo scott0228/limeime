@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -547,16 +547,33 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     /// Called every time the keyboard is dismissed — equivalent to Android postFinishInput().
-    /// Triggers deferred Tier 2 learning: RP learning + LD phrase learning (spec §9, §13.5).
+    /// Triggers deferred Tier 2 learning: RP learning + LD phrase learning (spec §9, §13.5),
+    /// and sheds transient UI/cache/SQLite memory while hidden.
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isKeyboardVisible = false
         keyboardView?.cancelActiveInteractions()
         dismissPopupKeyboard()
+        dismissInlineMenu()
+        limeToastTimer?.invalidate()
+        limeToastTimer = nil
         // Detach window-attached composing popup so it doesn't linger after
         // the keyboard is dismissed.
         hideComposingPopup()
         teardownKeyPreview()
+        if isExpandedCandidatesVisible {
+            hideExpandedCandidates()
+        } else {
+            purgeExpandedCandidatesViews()
+        }
+        if isEmojiPanelVisible {
+            hideEmojiPanel()
+        } else {
+            emojiPanelView?.purgeMemory()
+        }
+        keyboardView?.releaseIdleResources()
+        candidateBar.releaseIdleResources()
+        hapticGenerator = nil
         endInterruptedLD()
         // postFinishInput() snapshots scorelist + ldPhraseListArray and dispatches to background
         // internally. The dismiss flush is only a best-effort fast path, queued after that
@@ -574,12 +591,34 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             }
         }
         guard let searchServer else {
-            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) { saved.signal() }
+            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) {
+                DBServer.shared.releaseMemory()
+                saved.signal()
+            }
             return
         }
         searchServer.postFinishInput { [syncQueue] in
-            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) { saved.signal() }
+            Self.flushPendingLearning(on: syncQueue, hasFullAccess: currentHasFullAccess) {
+                searchServer.trimMemory(aggressive: false)
+                saved.signal()
+            }
         }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        if !isExpandedCandidatesVisible {
+            purgeExpandedCandidatesViews()
+        }
+        if emojiPanelView?.isHidden != false {
+            emojiPanelView?.purgeMemory()
+        }
+        LayoutLoader.clearCache()
+        keyboardView?.releaseIdleResources()
+        candidateBar.releaseIdleResources()
+        hapticGenerator = nil
+        searchServer?.trimMemory(aggressive: true)
+        DBServer.shared.releaseMemory()
     }
 
     /// A sync can replace the search server while the user types. The old one still has words to learn.
@@ -1154,7 +1193,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             // so refreshImKeys must run AFTER setPhoneticKeyboardType.
             self.refreshImKeys()
             self.applyFeedbackSettings()
-            self.preloadEmojiCategoryPages()
+            // Load emoji category pages lazily on first emoji panel open to save ~300-450 KB at startup.
 
             // setupDatabase() runs asynchronously and can complete after viewWillAppear()
             // already chose a layout from stale/empty activatedIMs. Re-read the current
@@ -2907,6 +2946,14 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         candidateBar.isHidden = false
         isExpandedCandidatesVisible = false
         candidateBar.setChevronExpanded(false)
+        purgeExpandedCandidatesViews()
+    }
+
+    private func purgeExpandedCandidatesViews() {
+        expandedContentView?.subviews.forEach { $0.removeFromSuperview() }
+        expandedFirstRowContainer?.subviews.forEach { $0.removeFromSuperview() }
+        expandedCandidates.removeAll(keepingCapacity: false)
+        expandedContentHeightConstraint?.constant = 0
     }
 
     private func reloadExpandedCandidates() {
@@ -4705,7 +4752,10 @@ extension KeyboardViewController: KeyboardViewDelegate {
                     hRow.alignment = .center
                     let seg = UISegmentedControl(items: labels)
                     seg.selectedSegmentIndex = max(0, min(selected, labels.count - 1))
-                    seg.addAction(UIAction { _ in onSelect(seg.selectedSegmentIndex) }, for: .valueChanged)
+                    seg.addAction(UIAction { action in
+                        guard let control = action.sender as? UISegmentedControl else { return }
+                        onSelect(control.selectedSegmentIndex)
+                    }, for: .valueChanged)
                     let col = UIStackView(arrangedSubviews: [hRow, seg])
                     col.axis = segmentedAxis
                     col.spacing = 8
@@ -4715,7 +4765,10 @@ extension KeyboardViewController: KeyboardViewDelegate {
                 } else {
                     let seg = UISegmentedControl(items: labels)
                     seg.selectedSegmentIndex = max(0, min(selected, labels.count - 1))
-                    seg.addAction(UIAction { _ in onSelect(seg.selectedSegmentIndex) }, for: .valueChanged)
+                    seg.addAction(UIAction { action in
+                        guard let control = action.sender as? UISegmentedControl else { return }
+                        onSelect(control.selectedSegmentIndex)
+                    }, for: .valueChanged)
                     let col = UIStackView(arrangedSubviews: [header, seg])
                     col.axis = segmentedAxis
                     col.spacing = 8
@@ -5023,6 +5076,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
         emojiPanelView?.clearSearchText()
         emojiPanelView?.isHidden = true
         emojiPanelView?.setSearchMode(false)
+        emojiPanelView?.purgeMemory()
         emojiSearchField?.resignFirstResponder()
         emojiSearchField?.text = ""
         emojiSearchHeaderView?.isHidden = true
@@ -5958,21 +6012,15 @@ final class EmojiPanelView: UIView, UITextFieldDelegate, UIScrollViewDelegate {
                     column = position.column
                     row = position.row
                 }
+                guard index < page.count else { continue }
                 let button = dequeueEmojiLabel()
-                let isRealEmoji = index < page.count
-                button.text = isRealEmoji ? page[index].word : "\u{25CF}"
+                button.text = page[index].word
                 button.font = UIFont.systemFont(ofSize: emojiFontSize(for: pageButtonSize))
                 button.textAlignment = .center
-                if isRealEmoji {
-                    button.tag = buttonMappings.count
-                    button.textColor = .label
-                    button.backgroundColor = .clear
-                    buttonMappings.append(page[index])
-                } else {
-                    button.tag = -1
-                    button.textColor = UIColor.label.withAlphaComponent(0.001)
-                    button.backgroundColor = UIColor.label.withAlphaComponent(0.001)
-                }
+                button.tag = buttonMappings.count
+                button.textColor = .label
+                button.backgroundColor = .clear
+                buttonMappings.append(page[index])
                 button.frame = CGRect(x: EmojiPanelScrollLayout.cellX(pageOffsetX: pageOffsetX,
                                                                        column: column,
                                                                        cellWidth: cellWidth,
@@ -5983,11 +6031,32 @@ final class EmojiPanelView: UIView, UITextFieldDelegate, UIScrollViewDelegate {
                 emojiContentView.addSubview(button)
             }
         }
-        if reusableEmojiLabels.count > 160 {
-            reusableEmojiLabels.removeFirst(reusableEmojiLabels.count - 160)
+        if reusableEmojiLabels.count > 48 {
+            reusableEmojiLabels.removeFirst(reusableEmojiLabels.count - 48)
         }
         layoutEmojiContent(height: pageHeight)
         updateCategoryHighlightForScroll()
+    }
+
+    /// Release all rendered emoji UILabels, pooled labels, and duplicated emoji page arrays
+    /// (~8-14 MB of AppleColorEmoji backing stores + Mapping copies) when hidden or under memory pressure.
+    func purgeMemory() {
+        for subview in emojiContentView.subviews {
+            subview.removeFromSuperview()
+        }
+        reusableEmojiLabels.removeAll(keepingCapacity: false)
+        buttonMappings.removeAll(keepingCapacity: false)
+        emojiPages.removeAll(keepingCapacity: false)
+        displayEmojiPages.removeAll(keepingCapacity: false)
+        displayPageSourceIndexes.removeAll(keepingCapacity: false)
+        displayPageColumnCounts.removeAll(keepingCapacity: false)
+        displayPageOffsets.removeAll(keepingCapacity: false)
+        categoryStartDisplayPageIndexes.removeAll(keepingCapacity: false)
+        categoryStartDisplayOffsets.removeAll(keepingCapacity: false)
+        renderedDisplayPageIndexes.removeAll(keepingCapacity: false)
+        cachedPagination = nil
+        lastRenderedWidth = 0
+        lastRenderedViewportHeight = 0
     }
 
     private func dequeueEmojiLabel() -> UILabel {
@@ -6021,7 +6090,7 @@ final class EmojiPanelView: UIView, UITextFieldDelegate, UIScrollViewDelegate {
     private func renderPageIndexes(pageWidth: CGFloat) -> [Int] {
         guard !displayEmojiPages.isEmpty else { return [] }
         guard !isSearchMode else { return [0] }
-        let buffer = pageWidth
+        let buffer = pageWidth * 0.5
         let visibleStart = emojiContentOffsetX - buffer
         let visibleEnd = emojiContentOffsetX + pageWidth + buffer
         return displayEmojiPages.indices.filter { index in

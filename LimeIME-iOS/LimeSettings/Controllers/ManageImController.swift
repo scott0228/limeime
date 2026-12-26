@@ -1,4 +1,4 @@
-﻿/*
+/*
  *
  *  *
  *  **    Copyright 2026, The LimeIME Open Source Project
@@ -63,8 +63,15 @@ final class ManageImController: BaseController {
 
     // MARK: - SearchServer access
 
-    /// SearchServer backed by the same LimeDB connection as DBServer — used for all queries.
-    private var searchServer: SearchServer? { dbServer.makeSearchServer() }
+    private var cachedSearchServer: SearchServer?
+
+    /// SearchServer backed by the same LimeDB connection as DBServer — reused across queries.
+    private var searchServer: SearchServer? {
+        if let cached = cachedSearchServer { return cached }
+        let created = dbServer.makeSearchServer()
+        cachedSearchServer = created
+        return created
+    }
 
     // MARK: - Load records (async, SwiftUI-friendly)
 

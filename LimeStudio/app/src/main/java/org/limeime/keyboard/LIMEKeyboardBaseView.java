@@ -54,6 +54,7 @@ import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.util.SparseIntArray;
 import android.util.StateSet;
 import android.util.TypedValue;
 import android.view.GestureDetector;
@@ -288,11 +289,10 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
      */
     private final Rect mDirtyRect = new Rect();
     /**
-     * Front/back keyboard bitmaps for faster updates. Touch events only collect
-     * dirty regions; rendering happens on the next frame and swaps buffers.
+     * Offscreen keyboard bitmap for incremental dirty-rect updates.
+     * Single-buffered (onDraw runs synchronously on the UI thread), cutting bitmap RAM by 50%.
      */
     private Bitmap mBuffer;
-    private Bitmap mBackBuffer;
     /**
      * Notes if the keyboard just changed, so that we could possibly reallocate the mBuffer.
      */
@@ -302,13 +302,13 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
      * The canvas for the above mutable keyboard bitmap
      */
     private Canvas mCanvas;
-    private Canvas mBackCanvas;
     private final Paint mPaint;
     private final Rect mPadding;
     private final Rect mClipRegion = new Rect(0, 0, 0, 0);
+    private final Rect mTextBounds = new Rect();
     // This map caches key label text height in pixel as value and key label text size as map key.
-    private final HashMap<Integer, Integer> mTextHeightCache = new HashMap<>();
-    private final HashMap<Integer, Integer> mTextWidthCache = new HashMap<>();
+    private final SparseIntArray mTextHeightCache = new SparseIntArray();
+    private final SparseIntArray mTextWidthCache = new SparseIntArray();
 
     private Drawable mPopupHint;//Jeremy /11,8,11
 
@@ -842,7 +842,7 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
         mKeyboardChanged = true;
         invalidateAllKeys();
         computeProximityThreshold(keyboard);
-        mMiniKeyboardCache.clear();
+        clearMiniKeyboardCache();
     }
 
     /**
@@ -1004,31 +1004,28 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
     public void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         // Release the buffer, if any and it will be reallocated on the next draw
-        mBuffer = null;
-        mBackBuffer = null;
-        mCanvas = null;
-        mBackCanvas = null;
+        recycleBuffer();
     }
 
     @Override
     public void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (mDrawPending || mBuffer == null || mKeyboardChanged) {
+        if (mDrawPending || mBuffer == null || mBuffer.isRecycled() || mKeyboardChanged) {
             onBufferDraw();
         }
-        canvas.drawBitmap(mBuffer, 0, 0, null);
+        if (mBuffer != null && !mBuffer.isRecycled()) {
+            canvas.drawBitmap(mBuffer, 0, 0, null);
+        }
     }
 
     private void onBufferDraw() {
         final int width = Math.max(1, getWidth());
         final int height = Math.max(1, getHeight());
-        if (mBuffer == null || mBackBuffer == null
-                || mBuffer.getWidth() != width || mBuffer.getHeight() != height
-                || mBackBuffer.getWidth() != width || mBackBuffer.getHeight() != height) {
+        if (mBuffer == null || mBuffer.isRecycled()
+                || mBuffer.getWidth() != width || mBuffer.getHeight() != height) {
+            recycleBuffer();
             mBuffer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            mBackBuffer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             mCanvas = new Canvas(mBuffer);
-            mBackCanvas = new Canvas(mBackBuffer);
             mDirtyRect.set(0, 0, width, height);
             mInvalidatedKey = null;
         }
@@ -1042,8 +1039,7 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
             return;
         }
 
-        final Canvas canvas = mBackCanvas;
-        canvas.drawBitmap(mBuffer, 0, 0, null);
+        final Canvas canvas = mCanvas;
         canvas.save();
         try {
             canvas.clipRect(mDirtyRect);
@@ -1117,19 +1113,23 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
                     if(key.width < mKeyboard.getKeyWidth())  //Jeremy '12,5,26 scaled the label size if the key width is smaller than default key width
                         labelSizeScale *=  (float)(key.width) / (float)(mKeyboard.getKeyWidth());*/
 
-                    boolean hasSubLabel = label.contains("\n");
+                    final int nlIndex = label.indexOf('\n');
+                    final boolean hasSubLabel = nlIndex >= 0;
                     boolean hasSecondSubLabel = false;
                     String subLabel = "", secondSubLabel = "";
                     if (hasSubLabel) {
-                        String[] labelA = label.split("\n");
-                        if (labelA.length > 0) label = labelA[1];
-                        subLabel = labelA[0];
+                        subLabel = label.substring(0, nlIndex);
+                        int nextNl = label.indexOf('\n', nlIndex + 1);
+                        label = nextNl >= 0 ? label.substring(nlIndex + 1, nextNl) : label.substring(nlIndex + 1);
 
-                        hasSecondSubLabel = subLabel.contains("\t");
+                        final int tabIndex = subLabel.indexOf('\t');
+                        hasSecondSubLabel = tabIndex >= 0;
                         if (hasSecondSubLabel) {
-                            String[] subLabelA = subLabel.split("\t");
-                            if (subLabelA.length > 0) subLabel = subLabelA[0];
-                            secondSubLabel = subLabelA[1];
+                            int nextTab = subLabel.indexOf('\t', tabIndex + 1);
+                            secondSubLabel = nextTab >= 0
+                                    ? subLabel.substring(tabIndex + 1, nextTab)
+                                    : subLabel.substring(tabIndex + 1);
+                            subLabel = subLabel.substring(0, tabIndex);
                         }
                     }
                     if (hasSubLabel) {
@@ -1162,21 +1162,17 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
                     paint.setTextSize(labelSize);
 
 
-                    int labelHeight = 0;
-                    int labelWidth = 0;
-                    String KEY_LABEL_HEIGHT_REFERENCE_CHAR = "W";
-                    if (mTextHeightCache.get(labelSize) != null) {
-                        Integer cachedHeight = mTextHeightCache.get(labelSize);
-                        Integer cachedWidth = mTextWidthCache.get(labelSize);
-                        if (cachedHeight != null && cachedWidth != null) {
-                            labelHeight = cachedHeight;
-                            labelWidth = cachedWidth;
-                        }
+                    int labelHeight;
+                    int labelWidth;
+                    final String KEY_LABEL_HEIGHT_REFERENCE_CHAR = "W";
+                    final int cachedIdx = mTextHeightCache.indexOfKey(labelSize);
+                    if (cachedIdx >= 0) {
+                        labelHeight = mTextHeightCache.valueAt(cachedIdx);
+                        labelWidth = mTextWidthCache.get(labelSize);
                     } else {
-                        Rect textBounds = new Rect();
-                        paint.getTextBounds(KEY_LABEL_HEIGHT_REFERENCE_CHAR, 0, 1, textBounds);
-                        labelHeight = textBounds.height();
-                        labelWidth = textBounds.width();
+                        paint.getTextBounds(KEY_LABEL_HEIGHT_REFERENCE_CHAR, 0, 1, mTextBounds);
+                        labelHeight = mTextBounds.height();
+                        labelWidth = mTextBounds.width();
                         mTextHeightCache.put(labelSize, labelHeight);
                         mTextWidthCache.put(labelSize, labelWidth);
                     }
@@ -1212,17 +1208,14 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
                                     subLabelSize, subLabelWidthLimit, drawableHeight / 2, 0.6f));
                         }
                         paint.setTextSize(subLabelSize);
-                        if (mTextHeightCache.get(subLabelSize) != null) {
-                            Integer cachedSubLabelHeight = mTextHeightCache.get(subLabelSize);
-                            Integer cachedSubLabelWidth = mTextWidthCache.get(subLabelSize);
-                            subLabelHeight = (cachedSubLabelHeight != null) ? cachedSubLabelHeight : 0;
-                            subLabelWidth = (cachedSubLabelWidth != null) ? cachedSubLabelWidth : 0;
+                        final int cachedSubIdx = mTextHeightCache.indexOfKey(subLabelSize);
+                        if (cachedSubIdx >= 0) {
+                            subLabelHeight = mTextHeightCache.valueAt(cachedSubIdx);
+                            subLabelWidth = mTextWidthCache.get(subLabelSize);
                         } else {
-
-                            Rect textBounds = new Rect();
-                            paint.getTextBounds(KEY_LABEL_HEIGHT_REFERENCE_CHAR, 0, 1, textBounds);
-                            subLabelHeight = textBounds.height();
-                            subLabelWidth = textBounds.width();
+                            paint.getTextBounds(KEY_LABEL_HEIGHT_REFERENCE_CHAR, 0, 1, mTextBounds);
+                            subLabelHeight = mTextBounds.height();
+                            subLabelWidth = mTextBounds.width();
                             mTextHeightCache.put(subLabelSize, subLabelHeight);
                             mTextWidthCache.put(subLabelSize, subLabelWidth);
                         }
@@ -1354,13 +1347,6 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
 
         mDrawPending = false;
         mDirtyRect.setEmpty();
-        Bitmap drawnBuffer = mBackBuffer;
-        mBackBuffer = mBuffer;
-        mBuffer = drawnBuffer;
-
-        Canvas drawnCanvas = mBackCanvas;
-        mBackCanvas = mCanvas;
-        mCanvas = drawnCanvas;
     }
 
     private void drawKeyboardBackground(Canvas canvas, int width, int height) {
@@ -2017,6 +2003,38 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
         mKeyboardActionListener.swipeDown();
     }
 
+    private void recycleBuffer() {
+        if (mBuffer != null) {
+            if (!mBuffer.isRecycled()) {
+                mBuffer.recycle();
+            }
+            mBuffer = null;
+        }
+        mCanvas = null;
+    }
+
+    private void clearMiniKeyboardCache() {
+        for (View cached : mMiniKeyboardCache.values()) {
+            if (cached != null) {
+                View inner = cached.findViewById(R.id.LIMEPopupKeyboard);
+                if (inner instanceof LIMEKeyboardBaseView) {
+                    ((LIMEKeyboardBaseView) inner).releaseBuffers();
+                }
+            }
+        }
+        mMiniKeyboardCache.clear();
+    }
+
+    /**
+     * Releases offscreen drawing buffers and cached mini-keyboards so idle/hidden IME windows
+     * return multi-megabyte ARGB_8888 bitmaps promptly. The buffer is lazily recreated on next draw.
+     */
+    public void releaseBuffers() {
+        recycleBuffer();
+        clearMiniKeyboardCache();
+        mDrawPending = true;
+    }
+
     public void closing() {
         if(DEBUG)
             Log.i(TAG,"closing()");
@@ -2024,11 +2042,7 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
         mHandler.cancelAllMessages();
         dismissKeyPreview();
         dismissPopupKeyboard();
-        mBuffer = null;
-        mBackBuffer = null;
-        mCanvas = null;
-        mBackCanvas = null;
-        mMiniKeyboardCache.clear();
+        releaseBuffers();
     }
 
     @Override
