@@ -425,7 +425,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     @inline(__always)
-    fileprivate func fireHaptic(force: Bool = false) {
+    func fireHaptic(force: Bool = false) {
         guard feedbackVibration else { return }
 #if DEBUG
         hapticRequestedForTesting?()

@@ -32,9 +32,6 @@
     public <init>(android.content.Context, android.util.AttributeSet, int);
 }
 
-# --- In-app billing AIDL ---
--keep class com.android.vending.billing.** { *; }
-
 # --- Generic View constructor safety net (any other XML-inflated views) ---
 -keepclassmembers class * extends android.view.View {
     public <init>(android.content.Context);

@@ -29,7 +29,6 @@ import java.util.Map;
 
 import org.limeime.data.ImConfig;
 import org.limeime.data.Keyboard;
-import org.limeime.global.LIME;
 import org.limeime.global.LIMEPreferenceManager;
 import org.limeime.keyboard.LIMEBaseKeyboard;
 import org.limeime.keyboard.LIMEKeyboard;

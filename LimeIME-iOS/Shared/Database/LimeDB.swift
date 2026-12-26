@@ -114,14 +114,8 @@ final class LimeDB {
     /// iOS is always soft-keyboard so this mirrors the softKeyboard=true path in Android.
     var sortSuggestions: Bool = true
 
-    // Chinese punctuation set to filter from related-phrase learning (mirrors ChineseSymbol.chineseSymbols)
-    private static let chineseSymbolsToFilter: Set<String> = [
-        "，", "。", "、", "；", "：", "？", "！",
-        "「", "」", "『", "』", "【", "】", "〔", "〕",
-        "（", "）", "《", "》", "〈", "〉",
-        "…", "——", "～", "·", "※",
-        "\u{201C}", "\u{201D}", "\u{2018}", "\u{2019}"
-    ]
+    // Chinese punctuation set to filter from related-phrase learning (single source of truth in ChineseSymbol)
+    private static let chineseSymbolsToFilter: Set<String> = Set(ChineseSymbol.standardSet)
 
     // Blacklist cache: maps tableName_code → true for codes that return no DB results
     @Locked private var blackListCache: [String: Bool] = [:]

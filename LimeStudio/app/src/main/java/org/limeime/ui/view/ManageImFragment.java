@@ -57,7 +57,6 @@ import org.limeime.ui.controller.DataTask;
 import org.limeime.ui.controller.ManageImController;
 import org.limeime.ui.dialog.ManageImAddSheet;
 import org.limeime.ui.dialog.ManageImEditSheet;
-import org.limeime.ui.dialog.ManageImKeyboardDialog;
 
 import java.util.ArrayList;
 import java.util.List;

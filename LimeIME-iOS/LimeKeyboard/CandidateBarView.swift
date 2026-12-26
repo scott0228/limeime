@@ -145,24 +145,36 @@ final class CandidateBarView: UIView {
         }
     }
 
-    // Stored haptic generator. See KeyboardView for the rationale — the previous
-    // computed-property pattern caused cold-start latency and dropped keystrokes.
+    /// Optional shared haptic trigger supplied by KeyboardViewController so the extension
+    /// keeps a single pre-warmed UIFeedbackGenerator instead of three duplicates.
+    var hapticHandler: (() -> Void)? {
+        didSet {
+            if hapticHandler != nil { hapticGenerator = nil }
+        }
+    }
+
+    // Stored haptic generator fallback (used only when hapticHandler is nil).
     private var hapticGenerator: UIFeedbackGenerator?
     private var lastHapticAt: CFTimeInterval = 0
     private let minHapticInterval: CFTimeInterval = 0.025
 
     private func ensureHapticGenerator() {
+        if hapticHandler != nil { return }
         if hapticGenerator == nil { rebuildHapticGenerator() }
     }
 
     private func rebuildHapticGenerator() {
-        guard feedbackVibration else { hapticGenerator = nil; return }
+        guard feedbackVibration, hapticHandler == nil else { hapticGenerator = nil; return }
         hapticGenerator = KeyboardView.makeHapticGenerator(for: vibrateLevel)
         hapticGenerator?.prepare()
     }
 
     @inline(__always)
     fileprivate func fireHaptic() {
+        if let hapticHandler {
+            hapticHandler()
+            return
+        }
         guard feedbackVibration else { return }
         let now = CACurrentMediaTime()
         guard now - lastHapticAt >= minHapticInterval else { return }
@@ -178,6 +190,7 @@ final class CandidateBarView: UIView {
     }
 
     func prepareHapticGenerator() {
+        guard hapticHandler == nil else { hapticGenerator = nil; return }
         ensureHapticGenerator()
         hapticGenerator?.prepare()
     }

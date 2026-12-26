@@ -70,12 +70,10 @@ import android.widget.TextView;
 
 import org.limeime.R;
 import org.limeime.data.Keyboard;
-import org.limeime.global.LIME;
 import org.limeime.keyboard.LIMEBaseKeyboard.Key;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.WeakHashMap;

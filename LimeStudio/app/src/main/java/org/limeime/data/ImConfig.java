@@ -25,7 +25,6 @@ package org.limeime.data;
 
 import android.database.Cursor;
 
-import org.limeime.global.LIME;
 
 /**
  * Represents an Input Method (IM) configuration record in the database.

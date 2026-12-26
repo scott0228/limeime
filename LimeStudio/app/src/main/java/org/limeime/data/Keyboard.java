@@ -25,10 +25,7 @@ package org.limeime.data;
 
 import android.database.Cursor;
 
-import org.limeime.global.LIME;
 
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Represents a keyboard configuration in the database.

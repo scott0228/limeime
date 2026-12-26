@@ -1182,8 +1182,6 @@ final class SearchServer {
         relatedCache.removeAll(keepingCapacity: false)
         englishCache.removeAll(keepingCapacity: false)
         blacklistCache.removeAll(keepingCapacity: false)
-        coderemap.removeAll(keepingCapacity: false)
-        keynameCache.removeAll(keepingCapacity: false)
         lastEnglishWord = nil
         noSuggestionsForLastEnglishWord = false
         cacheLock.unlock()
@@ -1275,7 +1273,6 @@ final class SearchServer {
     // CODE_LENGTH_BONUS_MULTIPLIER (mirrors Android constant = 30)
     private let codeLengthBonusMultiplier = 30
 
-    private var coderemap: [String: [String]] = [:]
     private var englishCache: [String: [Mapping]] = [:]
 
     /// Optional English-completion source injected by the keyboard layer (UITextChecker).
@@ -1291,7 +1288,6 @@ final class SearchServer {
     private var emojiCategoryPagesCache: [[Mapping]]?
     private var isEmojiCategoryPreloadInFlight = false
     private let emojiCategoryCacheLock = NSLock()
-    private var keynameCache: [String: String] = [:]
     private var lastEnglishWord: String? = nil
     private var noSuggestionsForLastEnglishWord: Bool = false
 
@@ -1333,9 +1329,7 @@ final class SearchServer {
         mappingCache.removeAll()
         relatedCache.removeAll()
         blacklistCache.removeAll()
-        coderemap.removeAll()
         englishCache.removeAll()
-        keynameCache.removeAll()
         cacheLock.unlock()
         clearEmojiCaches()
         suggestionLock.lock()
@@ -1360,8 +1354,6 @@ final class SearchServer {
         relatedCache.removeAll()
         blacklistCache.removeAll()
         englishCache.removeAll()
-        keynameCache.removeAll()
-        coderemap.removeAll()
         cacheLock.unlock()
         clearEmojiCaches()
         suggestionLock.lock()
@@ -1439,13 +1431,7 @@ final class SearchServer {
             self.mappingCache.removeValue(forKey: "\(key):210")
         }
         cacheLock.lock()
-        if let codelist = coderemap[baseKey] {
-            for entry in codelist {
-                removeKey("\(tableName):\(entry.lowercased())")
-            }
-        } else {
-            removeKey(baseKey)
-        }
+        removeKey(baseKey)
         cacheLock.unlock()
     }
 

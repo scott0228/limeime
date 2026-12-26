@@ -64,7 +64,6 @@ import android.widget.TextView;
 import org.limeime.LIMEService;
 import org.limeime.R;
 import org.limeime.data.Mapping;
-import org.limeime.global.LIME;
 import org.limeime.global.LIMEPreferenceManager;
 import org.limeime.voice.DictationState;
 
@@ -556,11 +555,20 @@ public class CandidateView extends View implements View.OnClickListener {
 
     }
 
+    private float mCachedFontScale = -1f;
+    private float mBaseCandidateTextSize = 0f;
+
     protected void updateFontSize() {
-        Resources r = mContext.getResources();
         float scaling = mLIMEPref.getFontSize();
+        if (scaling == mCachedFontScale && mBaseCandidateTextSize > 0f) {
+            mCandidatePaint.setTextSize(mBaseCandidateTextSize);
+            return;
+        }
+        mCachedFontScale = scaling;
+        Resources r = mContext.getResources();
         mVerticalPadding = (int) (r.getDimensionPixelSize(R.dimen.candidate_vertical_padding) * scaling);
-        mCandidatePaint.setTextSize(r.getDimensionPixelSize(R.dimen.candidate_font_size) * scaling);
+        mBaseCandidateTextSize = r.getDimensionPixelSize(R.dimen.candidate_font_size) * scaling;
+        mCandidatePaint.setTextSize(mBaseCandidateTextSize);
         mSelKeyPaint.setTextSize(r.getDimensionPixelSize(R.dimen.candidate_number_font_size) * scaling);
         configHeight = (int) (r.getDimensionPixelSize(R.dimen.candidate_stripe_height) * scaling);
         if (DEBUG)

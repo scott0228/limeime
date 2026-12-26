@@ -686,12 +686,14 @@ public class LIMEService extends InputMethodService
         //Jeremy '12,5,21
         finishComposing();
 
-        // -> 26.May.2011 by Art : Update keyboard list when user click the keyboard.
-        try {
-            mKeyboardSwitcher.setKeyboardConfigList(SearchSrv.getKeyboardConfigList());
-            mKeyboardSwitcher.setImConfigKeyboardList(SearchSrv.getAllImKeyboardConfigList());
-        } catch (RemoteException e) {
-            Log.e(TAG, "Error setting keyboard/IM list in onFinishInput", e);
+        // Only populate keyboard/IM lists here if not already loaded (initOnStartInput refreshes on config change).
+        if (mKeyboardSwitcher != null && mKeyboardSwitcher.getKeyboardSize() == 0 && SearchSrv != null) {
+            try {
+                mKeyboardSwitcher.setKeyboardConfigList(SearchSrv.getKeyboardConfigList());
+                mKeyboardSwitcher.setImConfigKeyboardList(SearchSrv.getAllImKeyboardConfigList());
+            } catch (RemoteException e) {
+                Log.e(TAG, "Error setting keyboard/IM list in onFinishInput", e);
+            }
         }
 
     }

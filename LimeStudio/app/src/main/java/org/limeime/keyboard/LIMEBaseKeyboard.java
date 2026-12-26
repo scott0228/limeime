@@ -47,7 +47,6 @@ import android.view.WindowManager;
 import android.view.WindowMetrics;
 
 import org.limeime.R;
-import org.limeime.global.LIME;
 
 import org.xmlpull.v1.XmlPullParserException;
 

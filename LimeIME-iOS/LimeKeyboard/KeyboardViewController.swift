@@ -105,7 +105,21 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
 
     // MARK: - English Prediction (spec §7 — iOS: UITextChecker replaces custom dict)
     private var tempEnglishWord: String = ""
-    private let textChecker = UITextChecker()
+    private var _textChecker: UITextChecker?
+    private let textCheckerLock = NSLock()
+    private var textChecker: UITextChecker {
+        textCheckerLock.lock()
+        defer { textCheckerLock.unlock() }
+        if let existing = _textChecker { return existing }
+        let created = UITextChecker()
+        _textChecker = created
+        return created
+    }
+    private func releaseTextChecker() {
+        textCheckerLock.lock()
+        _textChecker = nil
+        textCheckerLock.unlock()
+    }
 
     // MARK: - Auto-Commit (spec §3)
     private var autoCommit: Int = 0  // 0 = off; >0 = auto-commit at that composing length
@@ -573,7 +587,6 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         }
         keyboardView?.releaseIdleResources()
         candidateBar.releaseIdleResources()
-        hapticGenerator = nil
         endInterruptedLD()
         // postFinishInput() snapshots scorelist + ldPhraseListArray and dispatches to background
         // internally. The dismiss flush is only a best-effort fast path, queued after that
@@ -616,7 +629,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         LayoutLoader.clearCache()
         keyboardView?.releaseIdleResources()
         candidateBar.releaseIdleResources()
-        hapticGenerator = nil
+        releaseTextChecker()
         searchServer?.trimMemory(aggressive: true)
         DBServer.shared.releaseMemory()
     }
@@ -1156,7 +1169,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             // `dictionary` table which no longer exists once the scored-dictionary seed
             // ships. Keeps SearchServer UIKit-free via a plain (String) -> [String] closure.
             // See docs/ENG_AUTO_COMPLETION.md "iOS impact of the seed change".
-            Self.useAppleWords(self.textChecker, in: ss)
+            Self.useAppleWords({ [weak self] in self?.textChecker }, in: ss)
 
             // Reconcile the active IM after a (re)prepare (§1.7 Rule 2). First setup has
             // no trustworthy live IM yet (a fresh process may open in English mode), so
@@ -1502,14 +1515,19 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     /// finds no fault in anything, so then no input counts as a word.
     static func useAppleWords(_ checker: UITextChecker, in searchServer: SearchServer,
                               languages: [String] = UITextChecker.availableLanguages) {
+        useAppleWords({ checker }, in: searchServer, languages: languages)
+    }
+
+    static func useAppleWords(_ checkerProvider: @escaping () -> UITextChecker?, in searchServer: SearchServer,
+                              languages: [String] = UITextChecker.availableLanguages) {
         let knowsEnglish = languages.contains { $0.hasPrefix("en") }
         searchServer.englishCompletionProvider = { word in
-            guard !word.isEmpty else { return [] }
+            guard !word.isEmpty, let checker = checkerProvider() else { return [] }
             let range = NSRange(location: 0, length: (word as NSString).length)
             return checker.completions(forPartialWordRange: range, in: word, language: "en_US") ?? []
         }
         searchServer.englishWordProvider = { word in
-            guard knowsEnglish else { return false }
+            guard knowsEnglish, let checker = checkerProvider() else { return false }
             let range = NSRange(location: 0, length: (word as NSString).length)
             return checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false,
                                                  language: "en_US").location == NSNotFound
@@ -1621,12 +1639,13 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         keyboardView?.showArrowKey      = showArrowKey
         let prevScale = keyboardView?.keySizeScale
         keyboardView?.keySizeScale      = keyboardSize
+        candidateBar?.hapticHandler     = { [weak self] in
+            self?.keyboardView?.fireHaptic()
+        }
         candidateBar?.feedbackVibration = hasVibration
         candidateBar?.vibrateLevel      = vibrateLevel
-        // Pre-warm Taptic Engine so the very first keypress has no cold-start lag.
+        // Pre-warm Taptic Engine once in KeyboardView so all keyboard chrome shares one generator.
         keyboardView?.prepareHapticGenerator()
-        candidateBar?.prepareHapticGenerator()
-        rebuildHapticGenerator()
         let prevFontScale = candidateBar?.fontScale
         candidateBar?.fontScale         = candidateFontScale
         candidateBar?.candidateSwitch   = candidateSwitch
@@ -3204,35 +3223,12 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         cancelActiveComposingFromCandidateDismiss()
     }
 
-    // Stored haptic generator for the expanded-candidate panel chrome. See KeyboardView
-    // for the rationale — the previous "build a new generator each call" pattern caused
-    // cold-start latency and dropped touch events under fast input.
-    private var hapticGenerator: UIFeedbackGenerator?
-    private var lastHapticAt: CFTimeInterval = 0
-    private let minHapticInterval: CFTimeInterval = 0.025
-
-    private func rebuildHapticGenerator() {
-        guard hasVibration else { hapticGenerator = nil; return }
-        hapticGenerator = KeyboardView.makeHapticGenerator(for: vibrateLevel)
-        hapticGenerator?.prepare()
-    }
-
     /// Fires an impact haptic matching the current vibrateLevel, when vibrate preference
-    /// is enabled. Used by keyboard-extension UI outside KeyboardView/CandidateBarView
-    /// (e.g. the expanded-candidate collapse chevron).
+    /// is enabled. Delegates to KeyboardView's single pre-warmed UIFeedbackGenerator so
+    /// the keyboard extension avoids keeping duplicate Taptic Engine handles.
     private func fireHapticIfEnabled() {
         guard hasVibration else { return }
-        let now = CACurrentMediaTime()
-        guard now - lastHapticAt >= minHapticInterval else { return }
-        lastHapticAt = now
-        if hapticGenerator == nil { rebuildHapticGenerator() }
-        guard let gen = hapticGenerator else { return }
-        if let impact = gen as? UIImpactFeedbackGenerator {
-            impact.impactOccurred()
-        } else if let sel = gen as? UISelectionFeedbackGenerator {
-            sel.selectionChanged()
-        }
-        gen.prepare()
+        keyboardView?.fireHaptic()
     }
 
     private func clearSuggestions() {
