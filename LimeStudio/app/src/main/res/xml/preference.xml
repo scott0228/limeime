@@ -72,6 +72,11 @@
             android:key="globe_switch_key"
             android:summary="@string/globe_switch_key_summary"
             android:title="@string/globe_switch_key" />
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="eink_mode"
+            android:summary="@string/eink_mode_summary"
+            android:title="@string/eink_mode" />
         <ListPreference
             android:defaultValue="0"
             android:dialogTitle="@string/show_arrow_keys"

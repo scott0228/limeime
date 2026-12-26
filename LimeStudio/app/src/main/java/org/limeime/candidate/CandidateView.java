@@ -875,7 +875,7 @@ public class CandidateView extends View implements View.OnClickListener {
         if (embeddedComposing != null) {
             if( mComposingTextView != embeddedComposing ) {
                 mComposingTextView = embeddedComposing;
-                mComposingTextView.setBackgroundColor(mColorComposingBackground);
+                applyComposingBackground();
                 mComposingTextView.setTextColor(mColorComposingText);
             }
 
@@ -897,7 +897,7 @@ public class CandidateView extends View implements View.OnClickListener {
             }
             if (mComposingTextView != mComposingPopupTextView) {
                 mComposingTextView = mComposingPopupTextView;
-                mComposingTextView.setBackgroundColor(mColorComposingBackground);
+                applyComposingBackground();
                 mComposingTextView.setTextColor(mColorComposingText);
 
             }
@@ -1648,20 +1648,42 @@ public class CandidateView extends View implements View.OnClickListener {
         }
     }
 
-    private void scrollToTarget() {
-        int sx = getScrollX();
-        if (mTargetScrollX > sx) {
-            sx += SCROLL_PIXELS;
-            if (sx >= mTargetScrollX) {
-                sx = mTargetScrollX;
-                requestLayout();
-            }
+    private boolean mEInkMode = false;
+
+    public void setEInkMode(boolean enabled) {
+        mEInkMode = enabled;
+        if (mComposingTextView != null) {
+            applyComposingBackground();
+        }
+    }
+
+    private void applyComposingBackground() {
+        if (mComposingTextView == null) return;
+        if (mEInkMode) {
+            mComposingTextView.setBackgroundResource(R.drawable.bg_composing_eink);
         } else {
-            sx -= SCROLL_PIXELS;
-            if (sx <= mTargetScrollX) {
-                sx = mTargetScrollX;
-                requestLayout();
-            }
+            mComposingTextView.setBackgroundColor(mColorComposingBackground);
+        }
+    }
+
+    public static int nextScrollXForStep(int currentX, int targetX, boolean einkMode) {
+        if (einkMode) {
+            return targetX;
+        }
+        if (targetX > currentX) {
+            int next = currentX + SCROLL_PIXELS;
+            return Math.min(next, targetX);
+        } else if (targetX < currentX) {
+            int next = currentX - SCROLL_PIXELS;
+            return Math.max(next, targetX);
+        }
+        return currentX;
+    }
+
+    private void scrollToTarget() {
+        int sx = nextScrollXForStep(getScrollX(), mTargetScrollX, mEInkMode);
+        if (sx == mTargetScrollX) {
+            requestLayout();
         }
         scrollTo(sx, getScrollY());
 

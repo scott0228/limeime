@@ -275,6 +275,7 @@ public class LIMEService extends InputMethodService
     private int mShowArrowKeys; //Jeremy '12,5,22 force recreate keyboard if show arrow keys mode changes.
     private int mSplitKeyboard; //Jeremy '12,5,26 force recreate keyboard if split keyboard settings changes; 6/19 changed to int
     private boolean mGlobeSwitchKey = true;
+    private boolean mEInkMode = false;
 
     public boolean hasMappingList = false;
 
@@ -941,7 +942,8 @@ public class LIMEService extends InputMethodService
         //Jeremy '12,5,6 recreate inputView if fixedCandidateView setting is altered - REMOVED: always true now
         //Jeremy '15,7,15 recreate inputView if keyboard theme changed
         // mFixedCandidateViewOn is always true, so mFixedCandidateViewOn != fixedCandidateMode is always false
-        if (mKeyboardThemeIndex != mLIMEPref.getKeyboardTheme()) {
+        if (mKeyboardThemeIndex != mLIMEPref.getKeyboardTheme()
+                || mEInkMode != mLIMEPref.getEInkMode()) {
             requestHideSelf(0);
             mInputView.closing();
             initialViewAndSwitcher(true);
@@ -1113,6 +1115,7 @@ public class LIMEService extends InputMethodService
         mShowArrowKeys = mLIMEPref.getShowArrowKeys();
         mSplitKeyboard = mLIMEPref.getSplitKeyboard();
         mGlobeSwitchKey = mLIMEPref.getGlobeSwitchKey();
+        mEInkMode = mLIMEPref.getEInkMode();
 
         disable_physical_selection = mLIMEPref.getDisablePhysicalSelkey();
 
@@ -5583,8 +5586,10 @@ public class LIMEService extends InputMethodService
             Log.i(TAG, "initialViewAndSwitcher() mKeyboardThemeIndex = " + mKeyboardThemeIndex + ", mLIMEPref.getKeyboardTheme() = " + mLIMEPref.getKeyboardTheme());
 
         boolean mForceRecreate = forceRecreate;
-        if (mKeyboardThemeIndex != mLIMEPref.getKeyboardTheme()) {
+        boolean desiredEInkMode = mLIMEPref.getEInkMode();
+        if (mKeyboardThemeIndex != mLIMEPref.getKeyboardTheme() || mEInkMode != desiredEInkMode) {
             mKeyboardThemeIndex = mLIMEPref.getKeyboardTheme();
+            mEInkMode = desiredEInkMode;
             mForceRecreate = true;
             mThemeContext = null;
             clearAppliedFollowSystemAccentState();
@@ -5610,9 +5615,11 @@ public class LIMEService extends InputMethodService
             mInputView.setOnKeyboardActionListener(this);
             hasDistinctMultitouch = mInputView.hasDistinctMultitouch();
             mInputView.setHardwareAcceleratedDrawingEnabled(mIsHardwareAcceleratedDrawingEnabled);
+            mInputView.setEInkMode(mEInkMode);
             mCandidateInInputView.initViews();
             mCandidateViewInInputView = mCandidateInInputView.findViewById(R.id.candidatesView);
             mCandidateViewInInputView.setService(this);
+            mCandidateViewInInputView.setEInkMode(mEInkMode);
             mCandidateInInputView.setService(this);
             mEmojiKeyboardView = mCandidateInInputView.findViewById(R.id.emoji_keyboard);
             setupEmojiKeyboardView();
@@ -5621,6 +5628,12 @@ public class LIMEService extends InputMethodService
         }
         if (mCandidateView != mCandidateViewInInputView)
             mCandidateView = mCandidateViewInInputView;
+        if (mInputView != null) {
+            mInputView.setEInkMode(mEInkMode);
+        }
+        if (mCandidateView != null) {
+            mCandidateView.setEInkMode(mEInkMode);
+        }
         applyFollowSystemAccentColors();
 
 
@@ -7279,14 +7292,27 @@ public class LIMEService extends InputMethodService
         }
     }
 
+    static EmojiPanelColors eInkEmojiPanelColors() {
+        return new EmojiPanelColors(
+                0xFFFFFFFF,
+                0xFF000000,
+                0xFF000000,
+                0xFF000000,
+                0xFF000000,
+                0xFFE0E0E0);
+    }
+
     private EmojiPanelColors currentEmojiPanelColors() {
+        if (mEInkMode) {
+            return eInkEmojiPanelColors();
+        }
         int fallbackAccent = isEffectiveDarkTheme() ? 0x33FFFFFF : 0x22000000;
         int accent = isFollowSystemTheme() ? resolveSystemAccentColor(fallbackAccent) : 0;
         return emojiPanelColorsForTheme(mKeyboardThemeIndex, isEffectiveDarkTheme(), accent);
     }
 
     private boolean isFollowSystemTheme() {
-        return mKeyboardThemeIndex == 6;
+        return !mEInkMode && mKeyboardThemeIndex == 6;
     }
 
     private void applyFollowSystemAccentColors() {
@@ -7391,6 +7417,7 @@ public class LIMEService extends InputMethodService
     }
 
     private int getKeyboardTheme() {
+        if (mEInkMode) return R.style.LIMETheme_EInk;
         int idx = mKeyboardThemeIndex;
         if (idx == 6) idx = isEffectiveDarkTheme() ? 1 : 0;
         if (idx < 0 || idx >= KEYBOARD_THEMES.length) return KEYBOARD_THEMES[0].mStyleId;
@@ -7466,6 +7493,9 @@ public class LIMEService extends InputMethodService
     }
 
     private int getKeyboardBackgroundColorForCurrentTheme() {
+        if (mEInkMode) {
+            return ContextCompat.getColor(this, R.color.color_white);
+        }
         int colorRes;
         switch (mKeyboardThemeIndex) {
             case 1:  colorRes = R.color.keyboard_background_dark;            break;

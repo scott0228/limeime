@@ -429,6 +429,21 @@ public class LIMEPreferenceManager {
 		}
 		editor.apply();
 	}
+
+	public boolean getEInkMode(){
+		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(ctx);
+		return sp.getBoolean("eink_mode", false);
+	}
+
+	public void setEInkMode(boolean value){
+		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(ctx);
+		boolean current = sp.getBoolean("eink_mode", false);
+		SharedPreferences.Editor editor = sp.edit().putBoolean("eink_mode", value);
+		if (current != value) {
+			putNextStartupConfigVersion(sp, editor);
+		}
+		editor.apply();
+	}
 	public void syncIMActivatedState(List<ImConfig> imlist){
 		StringBuilder state = new StringBuilder();
 		HashMap<String, String> imMap = new HashMap<>();
@@ -814,6 +829,7 @@ public class LIMEPreferenceManager {
 			case "phonetic_keyboard_type":
 			case "number_row_in_english":
 			case "globe_switch_key":
+			case "eink_mode":
 				return true;
 			default:
 				return key.endsWith("_keyboard_type");

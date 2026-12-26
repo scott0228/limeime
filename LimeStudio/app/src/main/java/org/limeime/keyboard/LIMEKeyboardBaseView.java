@@ -39,9 +39,11 @@ import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Paint.Align;
 import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -540,8 +542,15 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
             return false;
         }
     }
+    private static final PorterDuffColorFilter EINK_BLACK_FILTER =
+            new PorterDuffColorFilter(Color.BLACK, PorterDuff.Mode.SRC_IN);
+    private static final PorterDuffColorFilter EINK_WHITE_FILTER =
+            new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+    private boolean mEInkMode = false;
+
     private void startKeyPreviewFadeInAnimation()
     {
+        if (mEInkMode) return;
         if (mKeyPreviewFadeOutAnimator != null && mPreviewText != null) {
             mKeyPreviewFadeInAnimator.reset();
             mPreviewText.clearAnimation();
@@ -550,6 +559,7 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
     }
     private void startKeyPreviewFadeOutAnimation()
     {
+        if (mEInkMode) return;
         if (mKeyPreviewFadeOutAnimator != null && mPreviewText != null) {
             mKeyPreviewFadeOutAnimator.reset();
             mPreviewText.clearAnimation();
@@ -908,6 +918,26 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
      */
     public boolean isPreviewEnabled() {
         return mShowPreview;
+    }
+
+    /**
+     * Enables or disables E-Ink mode: turns off key preview bubbles, popup animations,
+     * background dimming, and transient non-sticky key press flashes to minimize ghosting.
+     */
+    public void setEInkMode(boolean enabled) {
+        mEInkMode = enabled;
+        setPreviewEnabled(!enabled);
+        if (mMiniKeyboardPopup != null) {
+            mMiniKeyboardPopup.setAnimationStyle(enabled ? 0 : R.style.MiniKeyboardAnimation);
+        }
+        if (enabled) {
+            mBackgroundDimAmount = 0f;
+            dismissKeyPreview();
+        }
+    }
+
+    public boolean isEInkMode() {
+        return mEInkMode;
     }
 
     public int getSymbolColorScheme() {
@@ -1309,14 +1339,20 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
                     }
                     canvas.translate(drawableX, drawableY);
                     icon.setBounds(0, 0, drawableWidth, drawableHeight);
+                    if (mEInkMode) {
+                        icon.setColorFilter(key.pressed ? EINK_WHITE_FILTER : EINK_BLACK_FILTER);
+                    }
                     icon.draw(canvas);
+                    if (mEInkMode) {
+                        icon.clearColorFilter();
+                    }
                     canvas.translate(-drawableX, -drawableY);
                 }
                 canvas.translate(-key.x - kbdPaddingLeft, -key.y - kbdPaddingTop);
             }
             mInvalidatedKey = null;
             // Overlay a dark rectangle to dim the keyboard
-            if (mMiniKeyboard != null) {
+            if (mMiniKeyboard != null && mBackgroundDimAmount > 0f) {
                 paint.setColor((int) (mBackgroundDimAmount * 0xFF) << 24);
                 canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
             }
@@ -1496,9 +1532,17 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
      *
      * @see #invalidateAllKeys
      */
+    public static boolean shouldSkipKeyInvalidationInEInkMode(
+            boolean einkMode, boolean keySticky, boolean miniKeyboardOpen) {
+        return einkMode && !keySticky && !miniKeyboardOpen;
+    }
+
     public void invalidateKey(Key key) {
         if (key == null)
             return;
+        if (shouldSkipKeyInvalidationInEInkMode(mEInkMode, key.sticky, mMiniKeyboard != null)) {
+            return;
+        }
         if (mDirtyRect.isEmpty() || mInvalidatedKey == key) {
             mInvalidatedKey = key;
         } else {
@@ -1513,7 +1557,11 @@ public class LIMEKeyboardBaseView extends View implements PointerTracker.UIProxy
     private void scheduleBufferDraw() {
         if (!mDrawPending) {
             mDrawPending = true;
-            postInvalidateOnAnimation();
+            if (mEInkMode) {
+                invalidate();
+            } else {
+                postInvalidateOnAnimation();
+            }
         }
     }
 

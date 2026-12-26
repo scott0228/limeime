@@ -518,4 +518,48 @@
 <!--        <item name="android:windowBackground">@android:color/transparent</item>-->
 <!--    </style>-->
 
+    <style name="LIMEKeyboard.EInk" parent="LIMEKeyboard.Light">
+        <item name="globeKeyIcon">@drawable/sym_keyboard_globe_eink</item>
+    </style>
+
+    <style name="LIMEBaseKeyboard.EInk" parent="LIMEBaseKeyboard.Light" />
+
+    <style name="LIMEKeyboardLayout.EInk" parent="LIMEKeyboardLayout">
+        <item name="android:background">@drawable/keyboard_background_eink</item>
+        <item name="android:keyBackground">@drawable/btn_keyboard_key_eink</item>
+    </style>
+
+    <style name="LIMEPopupKeyboardLayout.EInk" parent="LIMEPopupKeyboardLayout">
+        <item name="android:background">@drawable/keyboard_popup_panel_background_eink</item>
+        <item name="android:keyBackground">@drawable/btn_keyboard_key_eink</item>
+    </style>
+
+    <style name="LIMEKeyboardBaseView.EInk" parent="LIMEKeyboardBaseView.Light">
+        <item name="android:background">@drawable/keyboard_background_eink</item>
+        <item name="keyBackground">@drawable/btn_keyboard_key_eink</item>
+        <item name="keyTextColorNormal">@color/color_black</item>
+        <item name="keyTextColorPressed">@color/color_white</item>
+        <item name="functionKeyTextColorNormal">@color/color_black</item>
+        <item name="functionKeyTextColorPressed">@color/color_white</item>
+        <item name="keySubLabelTextColorNormal">@color/color_black</item>
+        <item name="keySubLabelTextColorPressed">@color/color_white</item>
+        <item name="shadowRadius">0</item>
+        <item name="backgroundDimAmount">0</item>
+    </style>
+
+    <style name="LIMECandidateView.EInk" parent="LIMECandidateView.Light">
+        <item name="dismissPillColor">@color/color_white</item>
+        <item name="suggestHighlight">@drawable/ic_suggest_scroll_background_eink</item>
+        <item name="candidateBackground">@color/color_white</item>
+        <item name="candidateNormalTextColor">@color/color_black</item>
+        <item name="candidateNormalTextHighlightColor">@color/color_white</item>
+        <item name="composingCodeColor">@color/color_black</item>
+        <item name="composingCodeHighlightColor">@color/color_white</item>
+        <item name="spacerColor">@color/color_black</item>
+        <item name="selKeyColor">@color/color_black</item>
+        <item name="selKeyShiftedColor">@color/color_black</item>
+        <item name="composingTextColor">@color/color_black</item>
+        <item name="composingBackgroundColor">@color/color_white</item>
+    </style>
+
 </resources>

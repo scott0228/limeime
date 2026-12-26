@@ -86,6 +86,8 @@
     <string name="number_row_in_english_summary">在英文鍵盤顯示數字列(5列鍵盤)</string>
     <string name="globe_switch_key">左下角地球切換鍵</string>
     <string name="globe_switch_key_summary">短按切換下一個 LIME 輸入法，長按開啟系統輸入法清單（關閉時恢復為收起鍵盤／長按選單）</string>
+    <string name="eink_mode">電子紙模式（E-Ink）</string>
+    <string name="eink_mode_summary">啟用高對比純黑白樣式，並關閉按鍵預覽、彈窗動畫與候選列滑動動畫以減少殘影</string>
     <string name="disable_software_keyboard">關閉軟體鍵盤顯示</string>
     <string name="fixed_candidate_view_display">選字列固定顯示</string>
     <string name="enable_transparent_candidate_view">選字列使用透明背景</string>
