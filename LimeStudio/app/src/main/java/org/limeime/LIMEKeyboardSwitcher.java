@@ -137,6 +137,7 @@ public class LIMEKeyboardSwitcher {
  
     private static List<String> mActivatedIMList;
     private static List<String> mActivatedIMShortnameList;
+    private static List<String> mActivatedIMFullnameList;
     
     private float mKeySizeScale;
     private int mKeptHeight;
@@ -199,14 +200,61 @@ public class LIMEKeyboardSwitcher {
 		}
 	}
     public void setActivatedIMList(List<String> ImCodes, List<String> shortnames){
-    	if(DEBUG) Log.i(TAG,"setActiveKeyboardList()");
-    	
-    	if(ImCodes.equals(mActivatedIMList) && shortnames.equals(mActivatedIMShortnameList)) return;
-    	
-    	mActivatedIMList = ImCodes;
+        setActivatedIMList(ImCodes, shortnames, null);
+    }
+
+    public void setActivatedIMList(List<String> ImCodes, List<String> shortnames, List<String> fullnames){
+        if(DEBUG) Log.i(TAG,"setActiveKeyboardList()");
+
+        if(java.util.Objects.equals(ImCodes, mActivatedIMList)
+                && java.util.Objects.equals(shortnames, mActivatedIMShortnameList)
+                && java.util.Objects.equals(fullnames, mActivatedIMFullnameList)) return;
+
+        mActivatedIMList = ImCodes;
         mActivatedIMShortnameList = shortnames;
-    	
-    	
+        mActivatedIMFullnameList = fullnames;
+    }
+
+    public String getActiveIMFullname(){
+        if (ImCode == null || mActivatedIMList == null || mActivatedIMFullnameList == null) return "";
+        for (int i = 0; i < mActivatedIMList.size() && i < mActivatedIMFullnameList.size(); i++) {
+            if (ImCode.equals(mActivatedIMList.get(i))) {
+                String full = mActivatedIMFullnameList.get(i);
+                return full != null ? full : "";
+            }
+        }
+        return "";
+    }
+
+    static String resolveSpaceBarLabel(
+            boolean isSymbols,
+            int mode,
+            boolean isChinese,
+            String imCode,
+            String shortName,
+            String fullName) {
+        if (isSymbols || mode == MODE_PHONE) {
+            return null;
+        }
+        if (!isChinese) {
+            return "EN";
+        }
+        String trimmedFull = fullName != null ? fullName.trim() : "";
+        String trimmedShort = shortName != null ? shortName.trim() : "";
+        if ("custom".equals(imCode) && !trimmedFull.isEmpty()) {
+            return trimmedFull;
+        }
+        if (!trimmedShort.isEmpty()) {
+            return trimmedShort;
+        }
+        return !trimmedFull.isEmpty() ? trimmedFull : null;
+    }
+
+    private String resolveActiveSpaceBarLabel() {
+        String shortName = (ImCode != null && mActivatedIMList != null && mActivatedIMShortnameList != null)
+                ? getActiveIMShortname() : "";
+        String fullName = getActiveIMFullname();
+        return resolveSpaceBarLabel(mIsSymbols, mMode, mIsChinese, ImCode, shortName, fullName);
     }
     
     public List<String> getActivatedIMShortnameList(){
@@ -655,6 +703,7 @@ public class LIMEKeyboardSwitcher {
 			keyboard.setShiftLocked(keyboard.isShiftLocked());
 	        keyboard.setShifted(mIsShifted);
 	        keyboard.setImeOptions(mThemedContext.getResources(), mMode, imeOptions);
+	        keyboard.setSpaceBarLabel(resolveActiveSpaceBarLabel());
 	        mInputView.setKeyboard(keyboard);
     	}
     }
@@ -787,6 +836,7 @@ public class LIMEKeyboardSwitcher {
         mCurrentXmlId = kid.mXml; // SPLIT_ONE_HAND_KB
         keyboard.setShifted(false);
         keyboard.setImeOptions(mThemedContext.getResources(), mMode, mImeOptions);
+        keyboard.setSpaceBarLabel(null);
         mInputView.setKeyboard(keyboard);
     }
 

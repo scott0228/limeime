@@ -989,7 +989,7 @@ public class LIMEService extends InputMethodService
         mImeOptions = attribute.imeOptions;
 
         if (mKeyboardSwitcher != null) {
-            mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList);
+            mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList, activatedIMFullNameList);
         }
         mPredictionOn = true;
         mCompletionOn = false;
@@ -1199,7 +1199,7 @@ public class LIMEService extends InputMethodService
         refreshStartupConfigSnapshotIfNeeded(rebuildActivatedIMList);
         applyStartupConfigSnapshotToKeyboardSwitcher();
         if (mKeyboardSwitcher != null) {
-            mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList);
+            mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList, activatedIMFullNameList);
         }
 
         if (activeImKeyboardMappingMissing()) {
@@ -1209,7 +1209,7 @@ public class LIMEService extends InputMethodService
             refreshStartupConfigSnapshotIfNeeded(rebuildActivatedIMList);
             applyStartupConfigSnapshotToKeyboardSwitcher();
             if (mKeyboardSwitcher != null) {
-                mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList);
+                mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList, activatedIMFullNameList);
             }
             if (activeImKeyboardMappingMissing()) {
                 Log.w(TAG, "Active IM keyboard mapping still missing after forced refresh. activeIM="
@@ -5643,7 +5643,7 @@ public class LIMEService extends InputMethodService
         }
         mKeyboardSwitcher.setInputView(mInputView);
         refreshStartupConfigSnapshotIfNeeded();
-        mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList);
+        mKeyboardSwitcher.setActivatedIMList(activatedIMList, activatedIMShortNameList, activatedIMFullNameList);
 
         if (mKeyboardSwitcher.getKeyboardSize() == 0) {
             applyStartupConfigSnapshotToKeyboardSwitcher();

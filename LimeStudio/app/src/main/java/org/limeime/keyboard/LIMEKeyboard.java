@@ -185,6 +185,26 @@ public class LIMEKeyboard extends LIMEBaseKeyboard {
             }
         }
     }
+
+    /**
+     * Sets the label displayed on the spacebar key(s), or restores the themed spacebar icon
+     * when {@code label} is null or empty. Preserves {@code iconPreview} so spacebar drag and
+     * long-press preview behavior remain unchanged.
+     */
+    public void setSpaceBarLabel(CharSequence label) {
+        boolean hasLabel = label != null && label.length() > 0;
+        for (Key key : getKeys()) {
+            if (hasPrimaryCode(key, KEYCODE_SPACE)) {
+                if (hasLabel) {
+                    key.label = label;
+                    key.icon = null;
+                } else {
+                    key.label = null;
+                    key.icon = mSpaceKeyIcon;
+                }
+            }
+        }
+    }
     
     public void enableShiftLock() {
         //int index = getShiftKeyIndex();
