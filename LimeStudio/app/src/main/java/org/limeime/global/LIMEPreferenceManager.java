@@ -414,6 +414,21 @@ public class LIMEPreferenceManager {
 		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(ctx);
 		return sp.getBoolean("number_row_in_english", true);
 	}
+
+	public boolean getGlobeSwitchKey(){
+		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(ctx);
+		return sp.getBoolean("globe_switch_key", true);
+	}
+
+	public void setGlobeSwitchKey(boolean value){
+		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(ctx);
+		boolean current = sp.getBoolean("globe_switch_key", true);
+		SharedPreferences.Editor editor = sp.edit().putBoolean("globe_switch_key", value);
+		if (current != value) {
+			putNextStartupConfigVersion(sp, editor);
+		}
+		editor.apply();
+	}
 	public void syncIMActivatedState(List<ImConfig> imlist){
 		StringBuilder state = new StringBuilder();
 		HashMap<String, String> imMap = new HashMap<>();
@@ -798,6 +813,7 @@ public class LIMEPreferenceManager {
 			case "persistent_language_mode":
 			case "phonetic_keyboard_type":
 			case "number_row_in_english":
+			case "globe_switch_key":
 				return true;
 			default:
 				return key.endsWith("_keyboard_type");

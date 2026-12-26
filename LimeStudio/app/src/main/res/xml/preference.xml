@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 
 <!--
   ~ /*
@@ -67,6 +67,11 @@
             android:key="number_row_in_english"
             android:summary="@string/number_row_in_english_summary"
             android:title="@string/number_row_in_english" />
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="globe_switch_key"
+            android:summary="@string/globe_switch_key_summary"
+            android:title="@string/globe_switch_key" />
         <ListPreference
             android:defaultValue="0"
             android:dialogTitle="@string/show_arrow_keys"

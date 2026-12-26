@@ -365,6 +365,7 @@ public class LIMEKeyboardSwitcher {
 	                phoneSplitForced // issue #169: resolved phone portrait/landscape split
                 );
                 keyboard.setKeyboardSwitcher(this);
+                keyboard.setGlobeKeyEnabled(mLIMEPref.getGlobeSwitchKey());
                 keyboard.fitHeight(id.mHeight);
                 if (id.mCjSemicolonKey) {
                     keyboard.addCj4SemicolonKey();

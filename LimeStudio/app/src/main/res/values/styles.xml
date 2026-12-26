@@ -30,6 +30,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_light</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_light</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_light</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_light</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_light</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted</item>
@@ -40,6 +41,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_light</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_light</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_light</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_light</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_light</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted</item>
@@ -50,6 +52,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_dark</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_dark</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_dark</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_light</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_dark</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted</item>
@@ -61,6 +64,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_white</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_white</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_white</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_white</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_white</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift_pink</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted_pink</item>
@@ -72,6 +76,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_white</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_white</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_white</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_white</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_white</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift_tech_blue</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted_tech_blue</item>
@@ -83,6 +88,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_white</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_white</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_white</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_white</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_white</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift_fashion_purple</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted_fashion_purple</item>
@@ -95,6 +101,7 @@
         <item name="enterKeyIcon">@drawable/sym_keyboard_return_white</item>
         <item name="searchKeyIcon">@drawable/sym_keyboard_search_white</item>
         <item name ="doneKeyIcon">@drawable/sym_keyboard_done_white</item>
+        <item name ="globeKeyIcon">@drawable/sym_keyboard_globe_white</item>
         <item name ="deleteKeyIcon">@drawable/sym_keyboard_delete_white</item>
         <item name ="shiftKeyIcon">@drawable/sym_keyboard_shift_relax_green</item>
         <item name ="shiftKeyShiftedIcon">@drawable/sym_keyboard_shift_shifted_relax_green</item>

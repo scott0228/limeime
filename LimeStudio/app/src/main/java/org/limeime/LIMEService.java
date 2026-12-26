@@ -35,6 +35,7 @@ import android.inputmethodservice.InputMethodService;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
 import android.os.RemoteException;
@@ -273,6 +274,7 @@ public class LIMEService extends InputMethodService
     private boolean mPersistentLanguageMode;  //Jeremy '12,5,1
     private int mShowArrowKeys; //Jeremy '12,5,22 force recreate keyboard if show arrow keys mode changes.
     private int mSplitKeyboard; //Jeremy '12,5,26 force recreate keyboard if split keyboard settings changes; 6/19 changed to int
+    private boolean mGlobeSwitchKey = true;
 
     public boolean hasMappingList = false;
 
@@ -978,7 +980,8 @@ public class LIMEService extends InputMethodService
         mKeyboardSwitcher.resetKeyboards(
                 startupConfigRefreshed
                         || mShowArrowKeys != mLIMEPref.getShowArrowKeys() //Jeremy '12,5,22 recreate keyboard if the setting altered.
-                        || mSplitKeyboard != mLIMEPref.getSplitKeyboard()); //Jeremy '12,5,26 recreate keyboard if the setting altered.
+                        || mSplitKeyboard != mLIMEPref.getSplitKeyboard() //Jeremy '12,5,26 recreate keyboard if the setting altered.
+                        || mGlobeSwitchKey != mLIMEPref.getGlobeSwitchKey());
 
         loadSettings();
         mImeOptions = attribute.imeOptions;
@@ -1109,6 +1112,7 @@ public class LIMEService extends InputMethodService
         mPersistentLanguageMode = mLIMEPref.getPersistentLanguageMode();
         mShowArrowKeys = mLIMEPref.getShowArrowKeys();
         mSplitKeyboard = mLIMEPref.getSplitKeyboard();
+        mGlobeSwitchKey = mLIMEPref.getGlobeSwitchKey();
 
         disable_physical_selection = mLIMEPref.getDisablePhysicalSelkey();
 
@@ -2333,7 +2337,11 @@ public class LIMEService extends InputMethodService
             if (!(!hasPhysicalKeyPressed && hasDistinctMultitouch))
                 handleShift();
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_DONE) {// long press on options and shift
-            handleClose();
+            if (mGlobeSwitchKey) {
+                handleGlobeKeyShortPress();
+            } else {
+                handleClose();
+            }
             // Jeremy '12,5,21 process the arrow keys on soft keyboard
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_UP) {
             keyDownUp(KeyEvent.KEYCODE_DPAD_UP, hasCandidatesShown);
@@ -2344,7 +2352,11 @@ public class LIMEService extends InputMethodService
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_LEFT) {
             keyDownUp(KeyEvent.KEYCODE_DPAD_LEFT, hasCandidatesShown);
         } else if (primaryCode == LIMEKeyboardView.KEYCODE_OPTIONS) {
-            handleOptions();
+            if (mGlobeSwitchKey) {
+                showSystemInputMethodPicker();
+            } else {
+                handleOptions();
+            }
         } else if (primaryCode == LIMEBaseKeyboard.KEYCODE_ONE_HAND_RESTORE) {
             // Issue #169: chevron tap restores full width by setting the integrated
             // portrait mode back to standard, persisted (spec).
@@ -4134,6 +4146,42 @@ public class LIMEService extends InputMethodService
         startActivity(intent);
     }
 
+
+    static boolean shouldFallbackToSystemImeOnGlobeTap(int activatedImCount, boolean englishOnly) {
+        return activatedImCount <= 1 && !englishOnly;
+    }
+
+    private void handleGlobeKeyShortPress() {
+        buildActivatedIMList();
+        if (shouldFallbackToSystemImeOnGlobeTap(activatedIMList.size(), mEnglishOnly)) {
+            clearComposing(false);
+            if (!switchToNextSystemInputMethod()) {
+                showSystemInputMethodPicker();
+            }
+            return;
+        }
+        switchToNextActivatedIM(true);
+    }
+
+    private void showSystemInputMethodPicker() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showInputMethodPicker();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean switchToNextSystemInputMethod() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return switchToNextInputMethod(false);
+        }
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm == null || getWindow() == null || getWindow().getWindow() == null) {
+            return false;
+        }
+        IBinder token = getWindow().getWindow().getAttributes().token;
+        return token != null && imm.switchToNextInputMethod(token, false);
+    }
 
     private void switchToNextActivatedIM(boolean forward) { // forward: true, next IM; false prev. IM
         if (DEBUG) Log.i(TAG, "switchToNextActivatedIM()");
